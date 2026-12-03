@@ -94,8 +94,13 @@ public final class AshFastScan {
      * A query prepared for FastScan scoring: the lookup tables, and the affine map from the integer sum of the looked-up
      * entries to the approximate dot product {@code <q, code - center>}.
      */
-    public record Query(ScoringQuery tables, float invScale, float bias) {
-        /** Returns the approximate dot product with the code a kernel summed {@code raw} for. */
+    public record Query(ScoringQuery tables, float invScale, float bias) implements AshPreparedQuery {
+        @Override
+        public ScoringQuery scoringQuery() {
+            return tables;
+        }
+
+        @Override
         public float dotProduct(float raw) {
             return Math.fma(raw, invScale, bias);
         }

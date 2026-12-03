@@ -10,6 +10,7 @@
 package org.elasticsearch.index.codec.vectors.diskbbq;
 
 import org.elasticsearch.simdvec.AshFastScan;
+import org.elasticsearch.simdvec.AshInt4Row;
 
 /**
  * How ASH document codes are laid out and scored. It decides the on-disk layout of the codes and of their corrections, so
@@ -22,8 +23,9 @@ public enum AshScoring {
      */
     BITPLANE((byte) 0),
     /**
-     * Codes in the {@link AshFastScan} block layout, scored by per-query lookup tables. Only for the document bit widths
-     * {@link AshFastScan#supportsBitsPerDim} accepts; others fall back to {@link #BITPLANE}, see {@link #forBitsPerDim}.
+     * Codes scored against a more precise query in a layout that needs no per-vector sum of levels: 1 and 2 bit codes in the
+     * {@link AshFastScan} block layout, scored by per-query lookup tables, and 4 bit codes in the {@link AshInt4Row} layout,
+     * scored against an int8 query. Other bit widths fall back to {@link #BITPLANE}, see {@link #forBitsPerDim}.
      */
     LUT((byte) 1);
 
@@ -50,7 +52,7 @@ public enum AshScoring {
     public AshScoring forBitsPerDim(int bitsPerDim) {
         return switch (this) {
             case BITPLANE -> BITPLANE;
-            case LUT -> AshFastScan.supportsBitsPerDim(bitsPerDim) ? LUT : BITPLANE;
+            case LUT -> AshFastScan.supportsBitsPerDim(bitsPerDim) || bitsPerDim == AshInt4Row.BITS_PER_DIM ? LUT : BITPLANE;
         };
     }
 }

@@ -30,6 +30,7 @@ import org.elasticsearch.index.codec.vectors.diskbbq.OverspillAssignments;
 import org.elasticsearch.logging.LogManager;
 import org.elasticsearch.logging.Logger;
 import org.elasticsearch.simdvec.AshFastScan;
+import org.elasticsearch.simdvec.AshInt4Row;
 import org.elasticsearch.simdvec.ESVectorUtil;
 
 import java.io.IOException;
@@ -207,7 +208,9 @@ public class AshPostingsListWriter {
         final PackedLongValues.Builder lengths = PackedLongValues.monotonicBuilder(PackedInts.COMPACT);
         final int bitsPerDim = ashConfig.bitsPerDim();
         final AshScoring scoring = ashConfig.effectiveScoring();
-        final boolean fastScan = scoring == AshScoring.LUT;
+        // without bit planes, codes are packed from the unsigned levels of a whole block, in one of two layouts
+        final boolean packsLevels = scoring == AshScoring.LUT;
+        final boolean int4Rows = packsLevels && bitsPerDim == AshInt4Row.BITS_PER_DIM;
         final int packedCodeBytes = AshPostingsVisitor.codeBytes(nDims, bitsPerDim, scoring);
         final int correctionBytes = AshPostingsVisitor.correctionBytes(scoring);
         final float centerOffset = ((1 << bitsPerDim) - 1) / 2.0f;
@@ -219,8 +222,8 @@ public class AshPostingsListWriter {
         final byte[] blockCodesBuf = new byte[BULK_SIZE * packedCodeBytes];
         final byte[] blockCorrectionsBuf = new byte[BULK_SIZE * correctionBytes];
         // the unsigned levels of a block, which FastScan packs together once the block is complete
-        assert fastScan == false || BULK_SIZE == AshFastScan.BLOCK_SIZE;
-        final byte[] blockLevels = fastScan ? new byte[BULK_SIZE * nDims] : null;
+        assert packsLevels == false || BULK_SIZE == AshFastScan.BLOCK_SIZE;
+        final byte[] blockLevels = packsLevels ? new byte[BULK_SIZE * nDims] : null;
         final boolean isEuclidean = similarityFunction == VectorSimilarityFunction.EUCLIDEAN;
         final float[] blockVecCentroidSqDists = new float[ENCODE_SIZE];
         DocIdsWriter idsWriter = new DocIdsWriter();
@@ -301,16 +304,16 @@ public class AshPostingsListWriter {
 
                     // Encode all vectors in this block into pre-allocated buffers.
                     // Corrections are packed in SoA order: [scales][offsets][docSums][vecCentroidDots][vecCentroidSqDists],
-                    // without the docSums for FastScan
+                    // without the docSums when packing levels
                     int scaleBase = 0;
                     int offsetBase = blockSize * Float.BYTES;
                     int docSumBase = 2 * blockSize * Float.BYTES;
-                    int vcdBase = (fastScan ? 2 : 3) * blockSize * Float.BYTES;
-                    int vcsdBase = (fastScan ? 3 : 4) * blockSize * Float.BYTES;
+                    int vcdBase = (packsLevels ? 2 : 3) * blockSize * Float.BYTES;
+                    int vcsdBase = (packsLevels ? 3 : 4) * blockSize * Float.BYTES;
 
                     for (int j = 0; j < blockSize; j++) {
                         float[] code = encoder.code(encodeOffset + j);
-                        if (fastScan) {
+                        if (packsLevels) {
                             for (int d = 0; d < nDims; d++) {
                                 blockLevels[j * nDims + d] = (byte) Math.clamp(
                                     Math.round(code[d] + centerOffset),
@@ -329,7 +332,7 @@ public class AshPostingsListWriter {
                             offsetBase + jOff,
                             Float.floatToIntBits(encoder.offset(encodeOffset + j))
                         );
-                        if (fastScan == false) {
+                        if (packsLevels == false) {
                             // Compute docSum: sum of unsigned code values directly from the centered float codes
                             int docSum = 0;
                             for (int d = 0; d < nDims; d++) {
@@ -354,7 +357,11 @@ public class AshPostingsListWriter {
                             BitUtil.VH_BE_INT.set(blockCorrectionsBuf, vcsdBase + jOff, 0);
                         }
                     }
-                    if (fastScan) {
+                    if (int4Rows) {
+                        for (int j = 0; j < blockSize; j++) {
+                            AshInt4Row.packRow(blockLevels, j * nDims, nDims, blockCodesBuf, j * packedCodeBytes);
+                        }
+                    } else if (packsLevels) {
                         AshFastScan.packBlock(blockLevels, blockSize, nDims, bitsPerDim, blockCodesBuf);
                     }
                     // Write packed codes, then all corrections in one call

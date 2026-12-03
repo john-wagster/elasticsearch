@@ -145,7 +145,7 @@ public class ESNextDiskASHVectorsFormatTests extends ESBaseKnnVectorsFormatTestC
             } else if (rarely()) {
                 int vectorPerCluster = random().nextInt(2 * MIN_VECTORS_PER_CLUSTER, MAX_VECTORS_PER_CLUSTER);
                 format = ashFormat(
-                    AshConfigResolver.fixed(IvfSegmentConfig.AshConfig.defaults().withScoring(scoring)),
+                    AshConfigResolver.fixed(randomBitsConfig().withScoring(scoring)),
                     vectorPerCluster,
                     random().nextInt(MIN_CENTROIDS_PER_PARENT_CLUSTER, MAX_CENTROIDS_PER_PARENT_CLUSTER),
                     null
@@ -154,7 +154,7 @@ public class ESNextDiskASHVectorsFormatTests extends ESBaseKnnVectorsFormatTestC
                 // run with low numbers to force many clusters with parents
                 int vectorPerCluster = random().nextInt(MIN_VECTORS_PER_CLUSTER, 2 * MIN_VECTORS_PER_CLUSTER);
                 format = ashFormat(
-                    AshConfigResolver.fixed(IvfSegmentConfig.AshConfig.defaults().withScoring(scoring)),
+                    AshConfigResolver.fixed(randomBitsConfig().withScoring(scoring)),
                     vectorPerCluster,
                     random().nextInt(MIN_CENTROIDS_PER_PARENT_CLUSTER, MAX_CENTROIDS_PER_PARENT_CLUSTER),
                     null
@@ -224,6 +224,16 @@ public class ESNextDiskASHVectorsFormatTests extends ESBaseKnnVectorsFormatTestC
             "recall bitplane " + recall[0] + " lut " + recall[1],
             recall[AshScoring.LUT.ordinal()],
             greaterThanOrEqualTo(recall[AshScoring.BITPLANE.ordinal()] - 0.05)
+        );
+    }
+
+    /** The default configuration with any of the bit widths the lookup-table layouts cover. */
+    private static IvfSegmentConfig.AshConfig randomBitsConfig() {
+        return IvfSegmentConfig.AshConfig.of(
+            randomFrom(1, 2, 4),
+            IvfSegmentConfig.AshConfig.DEFAULT_QUERY_BITS_PER_DIM,
+            IvfSegmentConfig.AshConfig.DEFAULT_PROJECTED_DIMS_FRACTION,
+            IvfSegmentConfig.AshConfig.DEFAULT_MAX_PROJECTED_DIMS
         );
     }
 

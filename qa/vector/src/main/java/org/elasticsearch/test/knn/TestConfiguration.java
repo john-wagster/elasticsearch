@@ -353,8 +353,9 @@ public record TestConfiguration(
             new ParameterHelp(
                 "ash_scoring",
                 "string",
-                "ASH only: bitplane (default; bit-plane codes scored against a quantized query) or lut (FastScan codes "
-                    + "scored by per-query lookup tables, for 1 and 2 bit codes; other bit widths stay bitplane)."
+                "ASH only: bitplane (default; bit-plane codes scored against a quantized query) or lut (1 and 2 bit codes in FastScan "
+                    + "layout scored by per-query lookup tables, 4 bit codes as int4 rows scored against an int8 query; other bit widths "
+                    + "stay bitplane)."
             )
         );
 
