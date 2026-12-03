@@ -91,8 +91,7 @@ public record TestConfiguration(
     long deleteSeed,
     Float projectedDimsFraction,
     Integer maxProjectedDims,
-    String quantizationType,
-    String ashScoring
+    String quantizationType
 ) {
 
     /** Whether this configuration uses the sliced IVF on-disk layout and query path. */
@@ -150,7 +149,6 @@ public record TestConfiguration(
     private static final ParseField PROJECTED_DIMS_FRACTION_FIELD = new ParseField("projected_dims_fraction");
     private static final ParseField MAX_PROJECTED_DIMS_FIELD = new ParseField("max_projected_dims");
     private static final ParseField QUANTIZATION_TYPE_FIELD = new ParseField("quantization_type");
-    private static final ParseField ASH_SCORING_FIELD = new ParseField("ash_scoring");
 
     /** By default, in ES the default writer buffer size is 10% of the heap space
      * (see {@code IndexingMemoryController.INDEX_BUFFER_SIZE_SETTING}).
@@ -237,7 +235,6 @@ public record TestConfiguration(
         PARSER.declareFloat(Builder::setProjectedDimsFraction, PROJECTED_DIMS_FRACTION_FIELD);
         PARSER.declareInt(Builder::setMaxProjectedDims, MAX_PROJECTED_DIMS_FIELD);
         PARSER.declareString(Builder::setQuantizationType, QUANTIZATION_TYPE_FIELD);
-        PARSER.declareString(Builder::setAshScoring, ASH_SCORING_FIELD);
     }
 
     public boolean autoCalibrate() {
@@ -349,13 +346,6 @@ public record TestConfiguration(
                 "Directory type: default (mmap), frozen (searchable snapshot), stateless (stateless search-node read path), "
                     + "stateless-index (stateless indexing-node read path; requires reindex=true and rebuilds its own index path "
                     + "on every run), or custom types registered by external wrappers."
-            ),
-            new ParameterHelp(
-                "ash_scoring",
-                "string",
-                "ASH only: bitplane (default; bit-plane codes scored against a quantized query) or lut (1 and 2 bit codes in FastScan "
-                    + "layout scored by per-query lookup tables, 4 bit codes as int4 rows scored against an int8 query; other bit widths "
-                    + "stay bitplane)."
             )
         );
 
@@ -514,7 +504,6 @@ public record TestConfiguration(
         private Float projectedDimsFraction = null;
         private Integer maxProjectedDims = null;
         private String quantizationType = "osq";
-        private String ashScoring = "bitplane";
 
         /**
          * Elasticsearch does not set this explicitly, and in Lucene this setting is
@@ -785,10 +774,6 @@ public record TestConfiguration(
 
         public void setQuantizationType(String quantizationType) {
             this.quantizationType = quantizationType;
-        }
-
-        public void setAshScoring(String ashScoring) {
-            this.ashScoring = ashScoring;
         }
 
         /*
@@ -1092,8 +1077,7 @@ public record TestConfiguration(
                 deleteSeed,
                 projectedDimsFraction,
                 maxProjectedDims,
-                quantizationType,
-                ashScoring
+                quantizationType
             );
         }
 

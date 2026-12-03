@@ -12,17 +12,13 @@ package org.elasticsearch.simdvec;
 import java.io.IOException;
 
 /**
- * Generic scorer interface for ASH-encoded vectors.
+ * Scorer for ASH-encoded vectors, in the {@link AshFastScan} or {@link AshInt4Row} layout.
  * <p>
- * The type parameter {@code T} is the query representation:
- * <ul>
- *   <li>{@code float[]} for the float-query path ({@code queryBitsPerDim == 0})</li>
- *   <li>{@code byte[]} for the integer-query path ({@code queryBitsPerDim > 0})</li>
- * </ul>
+ * The type parameter {@code T} is the query representation, a {@link ScoringQuery} prepared by the layout.
  * <p>
- * Implementations read packed bit-plane codes from an {@link org.apache.lucene.store.IndexInput}
- * and compute raw (uncorrected) dot products. The caller is responsible for applying
- * per-vector corrections (scale, offset, docSum) after the codes have been read.
+ * Implementations read packed codes from an {@link org.apache.lucene.store.IndexInput} and compute raw (uncorrected)
+ * integer dot products, which the layout's {@link AshPreparedQuery#dotProduct} maps back to approximate dot products. The
+ * caller is responsible for applying per-vector corrections (scale, offset) after the codes have been read.
  */
 public interface AshScorer<T> {
 

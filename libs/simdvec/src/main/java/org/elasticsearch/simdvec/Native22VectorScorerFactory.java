@@ -34,11 +34,9 @@ import org.elasticsearch.simdvec.internal.Int8VectorScorer;
 import org.elasticsearch.simdvec.internal.Int8VectorScorerSupplier;
 import org.elasticsearch.simdvec.internal.MemorySegmentES92NativeInt7VectorsScorer;
 import org.elasticsearch.simdvec.internal.PanamaFlatVectorScorer;
-import org.elasticsearch.simdvec.internal.vectorization.ESNextAshBBQVectorsScorer;
 import org.elasticsearch.simdvec.internal.vectorization.MemorySegmentES940OSQVectorsScorer;
 import org.elasticsearch.simdvec.internal.vectorization.NativeAshFastScanScorer;
 import org.elasticsearch.simdvec.internal.vectorization.NativeAshInt4RowScorer;
-import org.elasticsearch.simdvec.internal.vectorization.NativeBBQDotProduct;
 import org.elasticsearch.simdvec.internal.vectorization.NativeBinaryQuantizedVectorScorer;
 import org.elasticsearch.simdvec.internal.vectorization.PanamaAshSphericalScalarQuantizer;
 import org.elasticsearch.simdvec.internal.vectorization.PanamaOptimizedScalarQuantization;
@@ -98,21 +96,6 @@ final class Native22VectorScorerFactory implements VectorScorerFactory {
             return new MemorySegmentES92NativeInt7VectorsScorer(unwrappedInput, dimension, bulkSize);
         }
         return new ES92Int7VectorsScorer(input, dimension, bulkSize);
-    }
-
-    @Override
-    public AshScorer<float[]> newESNextAshFloatVectorsScorer(IndexInput input, int nDims, int bitsPerDim) throws IOException {
-        return new PanamaVectorScorerFactory().newESNextAshFloatVectorsScorer(input, nDims, bitsPerDim);
-    }
-
-    @Override
-    public AshScorer<ScoringQuery> newESNextAshIntegerVectorsScorer(IndexInput input, int nDims, int bitsPerDim, int queryBitsPerDim)
-        throws IOException {
-        IndexInput unwrappedInput = FilterIndexInput.unwrapOnlyTest(input);
-        unwrappedInput = MemorySegmentAccessInputAccess.unwrap(unwrappedInput);
-        return new ESNextAshBBQVectorsScorer(
-            NativeBBQDotProduct.create(unwrappedInput, nDims, new BBQEncoding(bitsPerDim, queryBitsPerDim))
-        );
     }
 
     @Override

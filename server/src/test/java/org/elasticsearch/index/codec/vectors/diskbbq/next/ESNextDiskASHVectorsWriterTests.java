@@ -10,7 +10,6 @@
 package org.elasticsearch.index.codec.vectors.diskbbq.next;
 
 import org.elasticsearch.index.codec.vectors.ash.AshProjectionMatrix;
-import org.elasticsearch.index.codec.vectors.diskbbq.AshScoring;
 import org.elasticsearch.index.codec.vectors.diskbbq.IvfSegmentConfig;
 import org.elasticsearch.test.ESTestCase;
 
@@ -102,15 +101,15 @@ public class ESNextDiskASHVectorsWriterTests extends ESTestCase {
     public void testInheritsProjectionOnlyWhenThereIsSomethingToInherit() {
         // without reduction and without Procrustes iterations the projection is the same seeded rotation everywhere
         int dims = randomIntBetween(2, 4096);
-        var fullRotation = IvfSegmentConfig.AshConfig.of(2, 4, 1.0f, Integer.MAX_VALUE);
+        var fullRotation = IvfSegmentConfig.AshConfig.of(2, 1.0f, Integer.MAX_VALUE);
         assertFalse(ESNextDiskASHVectorsWriter.inheritsProjection(fullRotation, dims));
 
         // Procrustes iterations refine even a full rotation
-        var refinedRotation = new IvfSegmentConfig.AshConfig(1.0f, Integer.MAX_VALUE, 2, 4, 2, 10, AshScoring.BITPLANE);
+        var refinedRotation = new IvfSegmentConfig.AshConfig(1.0f, Integer.MAX_VALUE, 2, 2, 10);
         assertTrue(ESNextDiskASHVectorsWriter.inheritsProjection(refinedRotation, dims));
 
         // a reduced projection is learned from the data
-        var halfProjection = IvfSegmentConfig.AshConfig.of(2, 4, 0.5f, Integer.MAX_VALUE);
+        var halfProjection = IvfSegmentConfig.AshConfig.of(2, 0.5f, Integer.MAX_VALUE);
         assertTrue(ESNextDiskASHVectorsWriter.inheritsProjection(halfProjection, dims));
     }
 

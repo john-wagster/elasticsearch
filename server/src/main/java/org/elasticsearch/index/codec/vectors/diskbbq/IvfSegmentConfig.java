@@ -52,33 +52,22 @@ public record IvfSegmentConfig(
 
     /**
      * ASH (Asymmetric Scalar Hashing) configuration — used by ASH writers/readers.
-     * ASH handles its own packing via {@code ESVectorUtil.ashPack} and does not use {@link QuantEncoding}.
+     * ASH handles its own packing ({@code AshFastScan} and {@code AshInt4Row} layouts) and does not use {@link QuantEncoding}.
      *
-     * <p>Mirrors how {@link OsqConfig} wraps {@link QuantEncoding} with both document and query bit widths:
-     * {@code bitsPerDim} controls document encoding while {@code queryBitsPerDim} controls query-time
-     * quantization precision. The writer uses document-side parameters for indexing; the reader uses
-     * {@code queryBitsPerDim} for scoring. Set {@code queryBitsPerDim} to 0 for the float scoring path.
-     * {@code scoring} selects the layout codes are written in, see {@link AshScoring}; the reader follows the layout the
-     * writer recorded, and with {@link AshScoring#LUT} does not use {@code queryBitsPerDim}.
+     * <p>{@code bitsPerDim} controls document encoding and, with it, the layout codes are written in and how the query is
+     * prepared to score them, so there is no separate query bit width.
      *
-     * <p>Use {@link #of(int, int, float, int)} to construct with validation, analogous to
+     * <p>Use {@link #of(int, float, int)} to construct with validation, analogous to
      * {@link QuantEncoding#fromDocAndQueryBits(byte, byte)} for OSQ.
      */
-    public record AshConfig(
-        float projectedDimsFraction,
-        int maxProjectedDims,
-        int bitsPerDim,
-        int queryBitsPerDim,
-        int trainingIterations,
-        int trainingFactor,
-        AshScoring scoring
-    ) implements QuantConfig {
-        private static final Set<Integer> SUPPORTED_BITS_PER_DIM = Set.of(1, 2, 3, 4, 8);
+    public record AshConfig(float projectedDimsFraction, int maxProjectedDims, int bitsPerDim, int trainingIterations, int trainingFactor)
+        implements
+            QuantConfig {
+        private static final Set<Integer> SUPPORTED_BITS_PER_DIM = Set.of(1, 2, 4);
 
         public static final float DEFAULT_PROJECTED_DIMS_FRACTION = 0.5f;
         public static final int DEFAULT_MAX_PROJECTED_DIMS = 1024;
         public static final int DEFAULT_BITS_PER_DIM = 2;
-        public static final int DEFAULT_QUERY_BITS_PER_DIM = 4;
         /**
          * Procrustes iterations used to refine the rotation applied to the PCA subspace. With zero, the default, the
          * rotation is a random orthogonal matrix and no projected training sample is needed; any positive value runs
@@ -166,30 +155,16 @@ public record IvfSegmentConfig(
          * validated configuration from a single factory call.
          *
          * @param bitsPerDim document encoding bits per projected dimension
-         * @param queryBitsPerDim query quantization bits (0 for float scoring path)
          * @param projectedDimsFraction fraction of original dimensions to project to, in (0, 1]
          * @param maxProjectedDims maximum projected dims to use
          * @throws IllegalArgumentException if any parameter is out of range
          */
-        public static AshConfig of(int bitsPerDim, int queryBitsPerDim, float projectedDimsFraction, int maxProjectedDims) {
+        public static AshConfig of(int bitsPerDim, float projectedDimsFraction, int maxProjectedDims) {
             validateBitsPerDim(bitsPerDim);
-            if (queryBitsPerDim < 0 || queryBitsPerDim > 8) {
-                throw new IllegalArgumentException(
-                    "ASH queryBitsPerDim must be between 0 and 8 (0 for float scoring path), got: " + queryBitsPerDim
-                );
-            }
             if (projectedDimsFraction <= 0 || projectedDimsFraction > 1.0f) {
                 throw new IllegalArgumentException("ASH projectedDimsFraction must be in (0, 1], got: " + projectedDimsFraction);
             }
-            return new AshConfig(
-                projectedDimsFraction,
-                maxProjectedDims,
-                bitsPerDim,
-                queryBitsPerDim,
-                DEFAULT_TRAINING_ITERATIONS,
-                DEFAULT_TRAINING_FACTOR,
-                AshScoring.BITPLANE
-            );
+            return new AshConfig(projectedDimsFraction, maxProjectedDims, bitsPerDim, DEFAULT_TRAINING_ITERATIONS, DEFAULT_TRAINING_FACTOR);
         }
 
         /**
@@ -204,16 +179,15 @@ public record IvfSegmentConfig(
          *
          * @param dims the vector dimension of the field
          * @param bitsPerDim the bits per projected dimension the user configured, or {@code null} to derive them
-         * @param queryBitsPerDim query quantization bits (0 for the float scoring path)
          */
-        public static AshConfig forDims(int dims, @Nullable Integer bitsPerDim, int queryBitsPerDim) {
+        public static AshConfig forDims(int dims, @Nullable Integer bitsPerDim) {
             if (dims <= 0) {
                 throw new IllegalArgumentException("ASH dims must be > 0, got: " + dims);
             }
             int bits = bitsPerDim != null ? bitsPerDim : defaultBitsPerDim(dims);
             // The projected dims are fixed exactly, so express them through maxProjectedDims with nothing left to
             // the fraction.
-            return of(bits, queryBitsPerDim, 1.0f, defaultProjectedDims(dims));
+            return of(bits, 1.0f, defaultProjectedDims(dims));
         }
 
         /** Returns the bits per projected dimension {@link #forDims} uses when the user did not configure them. */
@@ -248,34 +222,14 @@ public record IvfSegmentConfig(
             return Math.min(maxProjectedDims, (int) (originalDim * projectedDimsFraction));
         }
 
-        /** Returns this configuration with codes laid out and scored as {@code scoring}. */
-        public AshConfig withScoring(AshScoring scoring) {
-            return new AshConfig(
-                projectedDimsFraction,
-                maxProjectedDims,
-                bitsPerDim,
-                queryBitsPerDim,
-                trainingIterations,
-                trainingFactor,
-                scoring
-            );
-        }
-
-        /** Returns the scoring codes are actually written with: {@link #scoring} where it supports {@link #bitsPerDim}. */
-        public AshScoring effectiveScoring() {
-            return scoring.forBitsPerDim(bitsPerDim);
-        }
-
         /** Returns an AshConfig with all default values. */
         public static AshConfig defaults() {
             return new AshConfig(
                 DEFAULT_PROJECTED_DIMS_FRACTION,
                 DEFAULT_MAX_PROJECTED_DIMS,
                 DEFAULT_BITS_PER_DIM,
-                DEFAULT_QUERY_BITS_PER_DIM,
                 DEFAULT_TRAINING_ITERATIONS,
-                DEFAULT_TRAINING_FACTOR,
-                AshScoring.BITPLANE
+                DEFAULT_TRAINING_FACTOR
             );
         }
     }

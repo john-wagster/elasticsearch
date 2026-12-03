@@ -55,13 +55,6 @@ public interface VectorScorerFactory {
      */
     ES92Int7VectorsScorer newES92Int7VectorsScorer(IndexInput input, int dimension, int bulkSize) throws IOException;
 
-    /** Create a new {@link AshScorer} for the ASH float-query path. */
-    AshScorer<float[]> newESNextAshFloatVectorsScorer(IndexInput input, int nDims, int bitsPerDim) throws IOException;
-
-    /** Create a new {@link AshScorer} for the ASH integer-query path. */
-    AshScorer<ScoringQuery> newESNextAshIntegerVectorsScorer(IndexInput input, int nDims, int bitsPerDim, int queryBitsPerDim)
-        throws IOException;
-
     /** Create a new {@link AshScorer} for ASH codes in the {@link AshFastScan} layout, scored against lookup tables. */
     AshScorer<ScoringQuery> newAshFastScanScorer(IndexInput input, int nDims, int bitsPerDim) throws IOException;
 

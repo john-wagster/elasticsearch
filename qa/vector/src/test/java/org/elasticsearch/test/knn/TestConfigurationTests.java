@@ -75,7 +75,7 @@ public class TestConfigurationTests extends ESTestCase {
             TestConfiguration config = TestConfiguration.fromXContent(parser);
             assertTrue(KnnIndexTester.usesDimsDerivedAsh(config));
             AshConfigResolver resolver = KnnIndexTester.ashConfigResolver(config);
-            assertEquals(IvfSegmentConfig.AshConfig.forDims(3072, null, 4), resolver.resolve(3072));
+            assertEquals(IvfSegmentConfig.AshConfig.forDims(3072, null), resolver.resolve(3072));
             assertThat(KnnIndexTester.formatIndexPath(config, KnnIndexTester.getDirectoryTypeConfig(defaultDir)), containsString("-dims"));
         }
 

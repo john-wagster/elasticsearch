@@ -2251,11 +2251,7 @@ public class DenseVectorFieldMapper extends FieldMapper {
                     if (isAsh) {
                         if (IvfSegmentConfig.AshConfig.isValidBitsPerDim(quantizeBits) == false) {
                             throw new IllegalArgumentException(
-                                "'bits' must be 1, 2, 3, 4 or 8 for ASH quantization, got: "
-                                    + quantizeBits
-                                    + " for field ["
-                                    + fieldName
-                                    + "]"
+                                "'bits' must be 1, 2 or 4 for ASH quantization, got: " + quantizeBits + " for field [" + fieldName + "]"
                             );
                         }
                     } else {
@@ -3416,7 +3412,7 @@ public class DenseVectorFieldMapper extends FieldMapper {
          */
         public AshConfigResolver ashConfigResolver() {
             assert usesAshFormat();
-            return AshConfigResolver.dimsDerived(bits, IvfSegmentConfig.AshConfig.DEFAULT_QUERY_BITS_PER_DIM);
+            return AshConfigResolver.dimsDerived(bits);
         }
 
         public QuantizationType getQuantizationType() {

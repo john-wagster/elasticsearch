@@ -46,7 +46,6 @@ import org.elasticsearch.gpu.codec.ES92GpuHnswVectorsFormat;
 import org.elasticsearch.gpu.codec.ES97GpuHnswBBQVectorsFormat;
 import org.elasticsearch.index.SliceIndexing;
 import org.elasticsearch.index.codec.vectors.diskbbq.AshConfigResolver;
-import org.elasticsearch.index.codec.vectors.diskbbq.AshScoring;
 import org.elasticsearch.index.codec.vectors.diskbbq.CalibrationAwareReader;
 import org.elasticsearch.index.codec.vectors.diskbbq.ES920DiskBBQVectorsFormat;
 import org.elasticsearch.index.codec.vectors.diskbbq.IvfAutoCalibration;
@@ -247,17 +246,11 @@ public class KnnIndexTester {
                         int bits = args.quantizeBits() != null ? args.quantizeBits() : 2;
                         suffix.add(Integer.toString(bits));
                     }
-                    if (args.queryQuantizeBits() != null && args.queryQuantizeBits() != 4) {
-                        suffix.add("q" + args.queryQuantizeBits());
-                    }
                     if (args.projectedDimsFraction() != null && args.projectedDimsFraction() != 0.5f) {
                         suffix.add("p" + String.format(Locale.ROOT, "%.2f", args.projectedDimsFraction()));
                     }
                     if (args.maxProjectedDims() != null && args.maxProjectedDims() != 1024) {
                         suffix.add("m" + args.maxProjectedDims());
-                    }
-                    if (ashScoring(args) != AshScoring.BITPLANE) {
-                        suffix.add(ashScoring(args).name().toLowerCase(Locale.ROOT));
                     }
                 } else {
                     suffix.add(
@@ -302,27 +295,16 @@ public class KnnIndexTester {
         return args.projectedDimsFraction() == null && args.maxProjectedDims() == null;
     }
 
-    static AshScoring ashScoring(TestConfiguration args) {
-        return switch (args.ashScoring()) {
-            case "bitplane" -> AshScoring.BITPLANE;
-            case "lut" -> AshScoring.LUT;
-            default -> throw new IllegalArgumentException("Unknown ash_scoring: '" + args.ashScoring() + "'. Known: bitplane, lut");
-        };
-    }
-
     static AshConfigResolver ashConfigResolver(TestConfiguration args) {
-        AshScoring scoring = ashScoring(args);
-        int queryBits = Objects.requireNonNullElse(args.queryQuantizeBits(), IvfSegmentConfig.AshConfig.DEFAULT_QUERY_BITS_PER_DIM);
         if (usesDimsDerivedAsh(args)) {
-            return AshConfigResolver.dimsDerived(args.quantizeBits(), queryBits).withScoring(scoring);
+            return AshConfigResolver.dimsDerived(args.quantizeBits());
         }
         return AshConfigResolver.fixed(
             IvfSegmentConfig.AshConfig.of(
                 Objects.requireNonNullElse(args.quantizeBits(), IvfSegmentConfig.AshConfig.DEFAULT_BITS_PER_DIM),
-                queryBits,
                 Objects.requireNonNullElse(args.projectedDimsFraction(), IvfSegmentConfig.AshConfig.DEFAULT_PROJECTED_DIMS_FRACTION),
                 Objects.requireNonNullElse(args.maxProjectedDims(), IvfSegmentConfig.AshConfig.DEFAULT_MAX_PROJECTED_DIMS)
-            ).withScoring(scoring)
+            )
         );
     }
 
@@ -917,7 +899,7 @@ public class KnnIndexTester {
         switch (args.indexType()) {
             case IVF:
                 if (QuantizationType.fromString(args.quantizationType()) == QuantizationType.ASH) {
-                    // resolving validates bitsPerDim, queryBitsPerDim and, when configured, the projection; the dimension may
+                    // resolving validates bitsPerDim and, when configured, the projection; the dimension may
                     // only be known from the vector file (-1), and any dimension validates the bits
                     ashConfigResolver(args).resolve(Math.max(1, args.dimensions()));
                 } else {

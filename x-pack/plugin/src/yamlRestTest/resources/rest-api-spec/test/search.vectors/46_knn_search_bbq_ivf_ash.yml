@@ -127,11 +127,11 @@ setup:
   - match: { acknowledged: true }
 
 ---
-"ASH with bits 7 is rejected":
+"ASH with bits 8 is rejected":
   - do:
       catch: bad_request
       indices.create:
-        index: ash_bits_7
+        index: ash_bits_8
         body:
           settings:
             index:
@@ -146,7 +146,7 @@ setup:
                 index_options:
                   type: bbq_disk
                   quantization_type: ash
-                  bits: 7
+                  bits: 8
   - match: { error.type: "mapper_parsing_exception" }
 
 ---
