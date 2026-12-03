@@ -20,6 +20,7 @@ import org.apache.lucene.util.packed.PackedInts;
 import org.apache.lucene.util.packed.PackedLongValues;
 import org.elasticsearch.common.CheckedIntFunction;
 import org.elasticsearch.index.codec.vectors.cluster.KMeansFloatVectorValues;
+import org.elasticsearch.index.codec.vectors.diskbbq.AshScoring;
 import org.elasticsearch.index.codec.vectors.diskbbq.CentroidSupplier;
 import org.elasticsearch.index.codec.vectors.diskbbq.ClusterAssignmentBuilder;
 import org.elasticsearch.index.codec.vectors.diskbbq.DocIdsWriter;
@@ -28,6 +29,7 @@ import org.elasticsearch.index.codec.vectors.diskbbq.IvfSegmentConfig;
 import org.elasticsearch.index.codec.vectors.diskbbq.OverspillAssignments;
 import org.elasticsearch.logging.LogManager;
 import org.elasticsearch.logging.Logger;
+import org.elasticsearch.simdvec.AshFastScan;
 import org.elasticsearch.simdvec.ESVectorUtil;
 
 import java.io.IOException;
@@ -204,7 +206,10 @@ public class AshPostingsListWriter {
         final PackedLongValues.Builder offsets = PackedLongValues.monotonicBuilder(PackedInts.COMPACT);
         final PackedLongValues.Builder lengths = PackedLongValues.monotonicBuilder(PackedInts.COMPACT);
         final int bitsPerDim = ashConfig.bitsPerDim();
-        final int packedCodeBytes = bitsPerDim * ((nDims + 7) >>> 3);
+        final AshScoring scoring = ashConfig.effectiveScoring();
+        final boolean fastScan = scoring == AshScoring.LUT;
+        final int packedCodeBytes = AshPostingsVisitor.codeBytes(nDims, bitsPerDim, scoring);
+        final int correctionBytes = AshPostingsVisitor.correctionBytes(scoring);
         final float centerOffset = ((1 << bitsPerDim) - 1) / 2.0f;
         final int[] docIds = new int[maxPostingListSize];
         final int[] docDeltas = new int[maxPostingListSize];
@@ -212,7 +217,10 @@ public class AshPostingsListWriter {
         // Pre-allocated bulk block buffers.
         // Codes are written contiguously, then corrections in SoA layout per field.
         final byte[] blockCodesBuf = new byte[BULK_SIZE * packedCodeBytes];
-        final byte[] blockCorrectionsBuf = new byte[BULK_SIZE * AshPostingsVisitor.CORRECTION_BYTES];
+        final byte[] blockCorrectionsBuf = new byte[BULK_SIZE * correctionBytes];
+        // the unsigned levels of a block, which FastScan packs together once the block is complete
+        assert fastScan == false || BULK_SIZE == AshFastScan.BLOCK_SIZE;
+        final byte[] blockLevels = fastScan ? new byte[BULK_SIZE * nDims] : null;
         final boolean isEuclidean = similarityFunction == VectorSimilarityFunction.EUCLIDEAN;
         final float[] blockVecCentroidSqDists = new float[ENCODE_SIZE];
         DocIdsWriter idsWriter = new DocIdsWriter();
@@ -292,17 +300,28 @@ public class AshPostingsListWriter {
                     }
 
                     // Encode all vectors in this block into pre-allocated buffers.
-                    // Corrections are packed in SoA order: [scales][offsets][docSums][vecCentroidDots][vecCentroidSqDists]
+                    // Corrections are packed in SoA order: [scales][offsets][docSums][vecCentroidDots][vecCentroidSqDists],
+                    // without the docSums for FastScan
                     int scaleBase = 0;
                     int offsetBase = blockSize * Float.BYTES;
                     int docSumBase = 2 * blockSize * Float.BYTES;
-                    int vcdBase = 3 * blockSize * Float.BYTES;
-                    int vcsdBase = 4 * blockSize * Float.BYTES;
+                    int vcdBase = (fastScan ? 2 : 3) * blockSize * Float.BYTES;
+                    int vcsdBase = (fastScan ? 3 : 4) * blockSize * Float.BYTES;
 
                     for (int j = 0; j < blockSize; j++) {
                         float[] code = encoder.code(encodeOffset + j);
-                        byte[] vectorPacked = ESVectorUtil.ashPack(code, bitsPerDim);
-                        System.arraycopy(vectorPacked, 0, blockCodesBuf, j * packedCodeBytes, packedCodeBytes);
+                        if (fastScan) {
+                            for (int d = 0; d < nDims; d++) {
+                                blockLevels[j * nDims + d] = (byte) Math.clamp(
+                                    Math.round(code[d] + centerOffset),
+                                    0,
+                                    (1 << bitsPerDim) - 1
+                                );
+                            }
+                        } else {
+                            byte[] vectorPacked = ESVectorUtil.ashPack(code, bitsPerDim);
+                            System.arraycopy(vectorPacked, 0, blockCodesBuf, j * packedCodeBytes, packedCodeBytes);
+                        }
                         int jOff = j * Float.BYTES;
                         BitUtil.VH_BE_INT.set(blockCorrectionsBuf, scaleBase + jOff, Float.floatToIntBits(encoder.scale(encodeOffset + j)));
                         BitUtil.VH_BE_INT.set(
@@ -310,12 +329,14 @@ public class AshPostingsListWriter {
                             offsetBase + jOff,
                             Float.floatToIntBits(encoder.offset(encodeOffset + j))
                         );
-                        // Compute docSum: sum of unsigned code values directly from the centered float codes
-                        int docSum = 0;
-                        for (int d = 0; d < nDims; d++) {
-                            docSum += Math.round(code[d] + centerOffset);
+                        if (fastScan == false) {
+                            // Compute docSum: sum of unsigned code values directly from the centered float codes
+                            int docSum = 0;
+                            for (int d = 0; d < nDims; d++) {
+                                docSum += Math.round(code[d] + centerOffset);
+                            }
+                            BitUtil.VH_BE_INT.set(blockCorrectionsBuf, docSumBase + jOff, docSum);
                         }
-                        BitUtil.VH_BE_INT.set(blockCorrectionsBuf, docSumBase + jOff, docSum);
                         // EUCLIDEAN: ⟨μ*,x⟩ and ‖x-μ*‖² from the original float vectors; 0 otherwise
                         if (isEuclidean) {
                             BitUtil.VH_BE_INT.set(
@@ -333,9 +354,12 @@ public class AshPostingsListWriter {
                             BitUtil.VH_BE_INT.set(blockCorrectionsBuf, vcsdBase + jOff, 0);
                         }
                     }
+                    if (fastScan) {
+                        AshFastScan.packBlock(blockLevels, blockSize, nDims, bitsPerDim, blockCodesBuf);
+                    }
                     // Write packed codes, then all corrections in one call
                     postingsOutput.writeBytes(blockCodesBuf, 0, blockSize * packedCodeBytes);
-                    postingsOutput.writeBytes(blockCorrectionsBuf, 0, blockSize * AshPostingsVisitor.CORRECTION_BYTES);
+                    postingsOutput.writeBytes(blockCorrectionsBuf, 0, blockSize * correctionBytes);
                     written += blockSize;
                     encodeOffset += blockSize;
                 }

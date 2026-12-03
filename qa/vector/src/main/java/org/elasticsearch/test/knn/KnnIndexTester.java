@@ -46,6 +46,7 @@ import org.elasticsearch.gpu.codec.ES92GpuHnswVectorsFormat;
 import org.elasticsearch.gpu.codec.ES97GpuHnswBBQVectorsFormat;
 import org.elasticsearch.index.SliceIndexing;
 import org.elasticsearch.index.codec.vectors.diskbbq.AshConfigResolver;
+import org.elasticsearch.index.codec.vectors.diskbbq.AshScoring;
 import org.elasticsearch.index.codec.vectors.diskbbq.CalibrationAwareReader;
 import org.elasticsearch.index.codec.vectors.diskbbq.ES920DiskBBQVectorsFormat;
 import org.elasticsearch.index.codec.vectors.diskbbq.IvfAutoCalibration;
@@ -255,6 +256,9 @@ public class KnnIndexTester {
                     if (args.maxProjectedDims() != null && args.maxProjectedDims() != 1024) {
                         suffix.add("m" + args.maxProjectedDims());
                     }
+                    if (ashScoring(args) != AshScoring.BITPLANE) {
+                        suffix.add(ashScoring(args).name().toLowerCase(Locale.ROOT));
+                    }
                 } else {
                     suffix.add(
                         Integer.toString(
@@ -298,10 +302,19 @@ public class KnnIndexTester {
         return args.projectedDimsFraction() == null && args.maxProjectedDims() == null;
     }
 
+    static AshScoring ashScoring(TestConfiguration args) {
+        return switch (args.ashScoring()) {
+            case "bitplane" -> AshScoring.BITPLANE;
+            case "lut" -> AshScoring.LUT;
+            default -> throw new IllegalArgumentException("Unknown ash_scoring: '" + args.ashScoring() + "'. Known: bitplane, lut");
+        };
+    }
+
     static AshConfigResolver ashConfigResolver(TestConfiguration args) {
+        AshScoring scoring = ashScoring(args);
         int queryBits = Objects.requireNonNullElse(args.queryQuantizeBits(), IvfSegmentConfig.AshConfig.DEFAULT_QUERY_BITS_PER_DIM);
         if (usesDimsDerivedAsh(args)) {
-            return AshConfigResolver.dimsDerived(args.quantizeBits(), queryBits);
+            return AshConfigResolver.dimsDerived(args.quantizeBits(), queryBits).withScoring(scoring);
         }
         return AshConfigResolver.fixed(
             IvfSegmentConfig.AshConfig.of(
@@ -309,7 +322,7 @@ public class KnnIndexTester {
                 queryBits,
                 Objects.requireNonNullElse(args.projectedDimsFraction(), IvfSegmentConfig.AshConfig.DEFAULT_PROJECTED_DIMS_FRACTION),
                 Objects.requireNonNullElse(args.maxProjectedDims(), IvfSegmentConfig.AshConfig.DEFAULT_MAX_PROJECTED_DIMS)
-            )
+            ).withScoring(scoring)
         );
     }
 

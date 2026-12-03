@@ -38,6 +38,11 @@ public sealed interface AshConfigResolver {
         return new DimsDerived(bitsPerDim, queryBitsPerDim);
     }
 
+    /** Returns a resolver that resolves as this one, then lays out and scores the codes as {@code scoring}. */
+    default AshConfigResolver withScoring(AshScoring scoring) {
+        return new WithScoring(this, scoring);
+    }
+
     record Fixed(IvfSegmentConfig.AshConfig config) implements AshConfigResolver {
         @Override
         public IvfSegmentConfig.AshConfig resolve(int dims) {
@@ -64,6 +69,18 @@ public sealed interface AshConfigResolver {
             assert config.projectedDims(dims) == IvfSegmentConfig.AshConfig.defaultProjectedDims(dims)
                 : "config " + config + " projects " + dims + " dims to " + config.projectedDims(dims);
             return config;
+        }
+    }
+
+    record WithScoring(AshConfigResolver delegate, AshScoring scoring) implements AshConfigResolver {
+        @Override
+        public IvfSegmentConfig.AshConfig resolve(int dims) {
+            return delegate.resolve(dims).withScoring(scoring);
+        }
+
+        @Override
+        public int queryBitsPerDim() {
+            return delegate.queryBitsPerDim();
         }
     }
 }

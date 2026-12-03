@@ -17,6 +17,7 @@ import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.IndexOutput;
 import org.elasticsearch.index.codec.vectors.VectorTestUtils;
+import org.elasticsearch.index.codec.vectors.diskbbq.AshScoring;
 import org.elasticsearch.search.vectors.CountingQueryTransformCache;
 import org.elasticsearch.test.ESTestCase;
 
@@ -64,6 +65,7 @@ public class AshPostingsVisitorTests extends ESTestCase {
             input,
             null,
             bitsPerDim,
+            AshScoring.BITPLANE,
             queryBitsPerDim,
             ord -> centroid,
             transforms
@@ -175,6 +177,7 @@ public class AshPostingsVisitorTests extends ESTestCase {
             input,
             null,
             bitsPerDim,
+            AshScoring.BITPLANE,
             queryBitsPerDim,
             ord -> centroid,
             values,

@@ -58,6 +58,8 @@ public record IvfSegmentConfig(
      * {@code bitsPerDim} controls document encoding while {@code queryBitsPerDim} controls query-time
      * quantization precision. The writer uses document-side parameters for indexing; the reader uses
      * {@code queryBitsPerDim} for scoring. Set {@code queryBitsPerDim} to 0 for the float scoring path.
+     * {@code scoring} selects the layout codes are written in, see {@link AshScoring}; the reader follows the layout the
+     * writer recorded, and with {@link AshScoring#LUT} does not use {@code queryBitsPerDim}.
      *
      * <p>Use {@link #of(int, int, float, int)} to construct with validation, analogous to
      * {@link QuantEncoding#fromDocAndQueryBits(byte, byte)} for OSQ.
@@ -68,7 +70,8 @@ public record IvfSegmentConfig(
         int bitsPerDim,
         int queryBitsPerDim,
         int trainingIterations,
-        int trainingFactor
+        int trainingFactor,
+        AshScoring scoring
     ) implements QuantConfig {
         private static final Set<Integer> SUPPORTED_BITS_PER_DIM = Set.of(1, 2, 3, 4, 8);
 
@@ -184,7 +187,8 @@ public record IvfSegmentConfig(
                 bitsPerDim,
                 queryBitsPerDim,
                 DEFAULT_TRAINING_ITERATIONS,
-                DEFAULT_TRAINING_FACTOR
+                DEFAULT_TRAINING_FACTOR,
+                AshScoring.BITPLANE
             );
         }
 
@@ -244,6 +248,24 @@ public record IvfSegmentConfig(
             return Math.min(maxProjectedDims, (int) (originalDim * projectedDimsFraction));
         }
 
+        /** Returns this configuration with codes laid out and scored as {@code scoring}. */
+        public AshConfig withScoring(AshScoring scoring) {
+            return new AshConfig(
+                projectedDimsFraction,
+                maxProjectedDims,
+                bitsPerDim,
+                queryBitsPerDim,
+                trainingIterations,
+                trainingFactor,
+                scoring
+            );
+        }
+
+        /** Returns the scoring codes are actually written with: {@link #scoring} where it supports {@link #bitsPerDim}. */
+        public AshScoring effectiveScoring() {
+            return scoring.forBitsPerDim(bitsPerDim);
+        }
+
         /** Returns an AshConfig with all default values. */
         public static AshConfig defaults() {
             return new AshConfig(
@@ -252,7 +274,8 @@ public record IvfSegmentConfig(
                 DEFAULT_BITS_PER_DIM,
                 DEFAULT_QUERY_BITS_PER_DIM,
                 DEFAULT_TRAINING_ITERATIONS,
-                DEFAULT_TRAINING_FACTOR
+                DEFAULT_TRAINING_FACTOR,
+                AshScoring.BITPLANE
             );
         }
     }

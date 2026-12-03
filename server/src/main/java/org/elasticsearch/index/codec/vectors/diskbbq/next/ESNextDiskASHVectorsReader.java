@@ -29,6 +29,7 @@ import org.elasticsearch.index.codec.vectors.ash.AshProjectionMatrix;
 import org.elasticsearch.index.codec.vectors.ash.AshQueryProjection;
 import org.elasticsearch.index.codec.vectors.cluster.ClusteringVectorValues;
 import org.elasticsearch.index.codec.vectors.cluster.KMeansFloatVectorValues;
+import org.elasticsearch.index.codec.vectors.diskbbq.AshScoring;
 import org.elasticsearch.index.codec.vectors.diskbbq.CentroidIndexFormat;
 import org.elasticsearch.index.codec.vectors.diskbbq.CentroidIterator;
 import org.elasticsearch.index.codec.vectors.diskbbq.FlatCentroidIndex;
@@ -195,6 +196,9 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
             maxSliceSize = input.readVInt();
         }
         int ashBitsPerDim = input.readVInt();
+        AshScoring scoring = versionMeta >= ESNextDiskASHVectorsFormat.VERSION_ASH_SCORING
+            ? AshScoring.fromId(input.readByte())
+            : AshScoring.BITPLANE;
         return new ASHFieldEntry(
             rawVectorFormat,
             useDirectIOReads,
@@ -213,7 +217,8 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
             preconditionerLength,
             numSlices,
             maxSliceSize,
-            ashBitsPerDim
+            ashBitsPerDim,
+            scoring
         );
     }
 
@@ -272,6 +277,11 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
             return null;
         }
         return projectionMatrixSlice(fieldInfo);
+    }
+
+    /** Returns the scoring the given field's codes were written for in this segment, for tests. */
+    AshScoring getScoringForTest(FieldInfo fieldInfo) {
+        return fields.get(fieldInfo.number).scoring();
     }
 
     /** Returns the bits per projected dimension the given field was written with in this segment, for tests. */
@@ -348,6 +358,7 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
                 unwrappedInput,
                 needsScoring,
                 entry.ashBitsPerDim(),
+                entry.scoring(),
                 queryBitsPerDim,
                 centroidReader,
                 values,
@@ -363,6 +374,7 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
             unwrappedInput,
             needsScoring,
             entry.ashBitsPerDim(),
+            entry.scoring(),
             queryBitsPerDim,
             centroidReader,
             transformCache
@@ -471,6 +483,7 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
         final int numSlices;
         final int maxSliceSize;
         private final int ashBitsPerDim;
+        private final AshScoring scoring;
 
         ASHFieldEntry(
             String rawVectorFormat,
@@ -490,7 +503,8 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
             long preconditionerLength,
             int numSlices,
             int maxSliceSize,
-            int ashBitsPerDim
+            int ashBitsPerDim,
+            AshScoring scoring
         ) {
             super(
                 rawVectorFormat,
@@ -512,6 +526,7 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
             this.numSlices = numSlices;
             this.maxSliceSize = maxSliceSize;
             this.ashBitsPerDim = ashBitsPerDim;
+            this.scoring = scoring;
         }
 
         public CentroidIndexFormat centroidIndexFormat() {
@@ -528,6 +543,11 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
 
         public int ashBitsPerDim() {
             return ashBitsPerDim;
+        }
+
+        /** How the field's codes are laid out and scored in this segment. */
+        public AshScoring scoring() {
+            return scoring;
         }
 
         @Override

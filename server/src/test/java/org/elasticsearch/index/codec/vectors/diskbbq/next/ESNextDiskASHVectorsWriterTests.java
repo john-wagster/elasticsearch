@@ -10,6 +10,7 @@
 package org.elasticsearch.index.codec.vectors.diskbbq.next;
 
 import org.elasticsearch.index.codec.vectors.ash.AshProjectionMatrix;
+import org.elasticsearch.index.codec.vectors.diskbbq.AshScoring;
 import org.elasticsearch.index.codec.vectors.diskbbq.IvfSegmentConfig;
 import org.elasticsearch.test.ESTestCase;
 
@@ -105,7 +106,7 @@ public class ESNextDiskASHVectorsWriterTests extends ESTestCase {
         assertFalse(ESNextDiskASHVectorsWriter.inheritsProjection(fullRotation, dims));
 
         // Procrustes iterations refine even a full rotation
-        var refinedRotation = new IvfSegmentConfig.AshConfig(1.0f, Integer.MAX_VALUE, 2, 4, 2, 10);
+        var refinedRotation = new IvfSegmentConfig.AshConfig(1.0f, Integer.MAX_VALUE, 2, 4, 2, 10, AshScoring.BITPLANE);
         assertTrue(ESNextDiskASHVectorsWriter.inheritsProjection(refinedRotation, dims));
 
         // a reduced projection is learned from the data
