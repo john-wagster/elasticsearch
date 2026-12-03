@@ -112,7 +112,7 @@ static inline void d4q8_vectors_2(const uint8_t* const* as, const int8_t* q, con
             const __m256i x = _mm256_loadu_si256((const __m256i*)(as[b] + chunk / 2));
             __m256i t = _mm256_dpbusd_epi32(_mm256_setzero_si256(), _mm256_and_si256(x, mask256), qlo);
             t = _mm256_dpbusd_epi32(t, _mm256_and_si256(_mm256_srli_epi16(x, 4), mask256), qhi);
-            acc[b] = _mm512_add_epi32(acc[b], _mm512_castsi256_si512(t));
+            acc[b] = _mm512_add_epi32(acc[b], _mm512_zextsi256_si512(t));
         }
     }
     for (int b = 0; b < N; b++) {
