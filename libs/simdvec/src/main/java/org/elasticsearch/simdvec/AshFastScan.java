@@ -10,9 +10,10 @@
 package org.elasticsearch.simdvec;
 
 /**
- * FastScan encoding and scoring of ASH document codes: a query is turned into small per-query lookup tables, and a block of
- * up to {@link #BLOCK_SIZE} documents is scored by table lookups ({@code pshufb} on x86, {@code tbl} on ARM). The query keeps
- * about 7 bits of precision per table entry, at a cost that does not grow with it.
+ * FastScan encoding and scoring of 1 and 2 bit ASH document codes ({@link AshInt4Row} holds 4 bit ones): a query is turned
+ * into small per-query lookup tables, and a block of up to {@link #BLOCK_SIZE} documents is scored by table lookups
+ * ({@code pshufb} on x86, {@code tbl} on ARM). The query keeps about 7 bits of precision per table entry, at a cost that does
+ * not grow with it.
  *
  * <h2>Groups and tables</h2>
  * The projected dimensions of a vector are split into consecutive 4-bit groups of {@code 4 / bitsPerDim} dimensions:
@@ -48,11 +49,6 @@ public final class AshFastScan {
     public static final int TABLE_BYTES_PER_PAIR = 32;
 
     private AshFastScan() {}
-
-    /** Returns whether FastScan supports documents encoded with {@code bitsPerDim} bits per dimension. */
-    public static boolean supportsBitsPerDim(int bitsPerDim) {
-        return bitsPerDim == 1 || bitsPerDim == 2;
-    }
 
     /** Number of pairs of 4-bit groups of a vector, which is also its size in bytes. */
     public static int pairs(int nDims, int bitsPerDim) {
@@ -149,8 +145,8 @@ public final class AshFastScan {
     }
 
     private static void checkBits(int bitsPerDim) {
-        if (bitsPerDim != 1 && bitsPerDim != 2 && bitsPerDim != 4) {
-            throw new IllegalArgumentException("FastScan needs 1, 2 or 4 bits per dimension, got " + bitsPerDim);
+        if (bitsPerDim != 1 && bitsPerDim != 2) {
+            throw new IllegalArgumentException("FastScan needs 1 or 2 bits per dimension, got " + bitsPerDim);
         }
     }
 }

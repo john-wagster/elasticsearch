@@ -51,8 +51,8 @@ public class AshFastScanScorer implements AshScorer<ScoringQuery> {
             int sum = 0;
             for (int p = 0; p < pairs; p++) {
                 int b = codes[p * blockSize + i] & 0xFF;
-                sum += tables[p * AshFastScan.TABLE_BYTES_PER_PAIR + (b & 0x0F)] + tables[p * AshFastScan.TABLE_BYTES_PER_PAIR + 16 + (b
-                    >>> 4)];
+                int t = p * AshFastScan.TABLE_BYTES_PER_PAIR;
+                sum += tables[t + (b & 0x0F)] + tables[t + 16 + (b >>> 4)];
             }
             scores[i] = sum;
         }
