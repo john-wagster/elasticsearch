@@ -12,8 +12,8 @@ package org.elasticsearch.simdvec;
 /**
  * FastScan encoding and scoring of 1 and 2 bit ASH document codes ({@link AshInt4Row} holds 4 bit ones): a query is turned
  * into small per-query lookup tables, and a block of up to {@link #BLOCK_SIZE} documents is scored by table lookups
- * ({@code pshufb} on x86, {@code tbl} on ARM). The query keeps about 7 bits of precision per table entry, at a cost that does
- * not grow with it.
+ * ({@code pshufb} on x86, {@code tbl} on ARM). The query keeps about 7 bits of precision per table entry; the scoring cost
+ * does not depend on that precision.
  *
  * <h2>Groups and tables</h2>
  * The projected dimensions of a vector are split into consecutive 4-bit groups of {@code 4 / bitsPerDim} dimensions:
@@ -81,7 +81,9 @@ public final class AshFastScan {
     private static int group(byte[] levels, int base, int nDims, int firstDim, int g, int bitsPerDim) {
         int v = 0;
         for (int s = 0; s < g && firstDim + s < nDims; s++) {
-            v |= (levels[base + firstDim + s] & 0xFF) << (s * bitsPerDim);
+            int level = levels[base + firstDim + s] & 0xFF;
+            assert level < 1 << bitsPerDim : "level " + level + " does not fit in " + bitsPerDim + " bits";
+            v |= level << (s * bitsPerDim);
         }
         return v;
     }

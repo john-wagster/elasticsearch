@@ -62,6 +62,7 @@ public final class NativeAshFastScanScorer extends AshFastScanScorer {
 
     @Override
     public void scoreBulk(ScoringQuery query, int blockSize, float[] scores) throws IOException {
+        assert blockSize >= 1 && blockSize <= AshFastScan.BLOCK_SIZE : "block of " + blockSize + " vectors";
         assert query.bytes().length == pairs * AshFastScan.TABLE_BYTES_PER_PAIR;
         MemorySegment tables = tablesCopy.segmentFor(query);
         MemorySegment scoresSegment = scoresSegment(scores);

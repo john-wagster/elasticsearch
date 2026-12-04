@@ -59,7 +59,12 @@ public final class AshInt4Row {
     }
 
     private static int level(byte[] levels, int offset, int nDims, int dim) {
-        return dim < nDims ? levels[offset + dim] & 0x0F : 0;
+        if (dim >= nDims) {
+            return 0;
+        }
+        int level = levels[offset + dim] & 0xFF;
+        assert level < 16 : "level " + level + " does not fit in 4 bits";
+        return level;
     }
 
     /** A query quantized for the int4 row kernels. */

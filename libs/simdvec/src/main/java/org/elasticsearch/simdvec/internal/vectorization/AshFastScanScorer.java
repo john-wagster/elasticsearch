@@ -12,6 +12,7 @@ package org.elasticsearch.simdvec.internal.vectorization;
 import org.apache.lucene.store.IndexInput;
 import org.elasticsearch.simdvec.AshFastScan;
 import org.elasticsearch.simdvec.AshScorer;
+import org.elasticsearch.simdvec.BulkMask;
 import org.elasticsearch.simdvec.ScoringQuery;
 import org.elasticsearch.simdvec.internal.HeapBufferScratch;
 
@@ -23,7 +24,8 @@ import java.io.IOException;
  * scores full blocks with native kernels.
  * <p>
  * The layout interleaves the vectors of a block, so a vector cannot be scored on its own: {@link #score} is not supported,
- * and masked scoring scores the whole block.
+ * and masked scoring scores the whole block. A block is stored with a stride of its own size, so {@code blockSize} must be
+ * the count the block was packed with.
  */
 public class AshFastScanScorer implements AshScorer<ScoringQuery> {
 
@@ -43,6 +45,7 @@ public class AshFastScanScorer implements AshScorer<ScoringQuery> {
 
     @Override
     public void scoreBulk(ScoringQuery query, int blockSize, float[] scores) throws IOException {
+        assert blockSize >= 1 && blockSize <= AshFastScan.BLOCK_SIZE : "block of " + blockSize + " vectors";
         byte[] tables = query.bytes();
         assert tables.length == pairs * AshFastScan.TABLE_BYTES_PER_PAIR : "tables " + tables.length + " for " + pairs + " pairs";
         byte[] codes = heapScratch.apply(blockSize * pairs);
@@ -51,8 +54,8 @@ public class AshFastScanScorer implements AshScorer<ScoringQuery> {
             int sum = 0;
             for (int p = 0; p < pairs; p++) {
                 int b = codes[p * blockSize + i] & 0xFF;
-                int t = p * AshFastScan.TABLE_BYTES_PER_PAIR;
-                sum += tables[t + (b & 0x0F)] + tables[t + 16 + (b >>> 4)];
+                sum += tables[p * AshFastScan.TABLE_BYTES_PER_PAIR + (b & 0x0F)] + tables[p * AshFastScan.TABLE_BYTES_PER_PAIR + 16 + (b
+                    >>> 4)];
             }
             scores[i] = sum;
         }
@@ -60,6 +63,7 @@ public class AshFastScanScorer implements AshScorer<ScoringQuery> {
 
     @Override
     public void scoreBulkMasked(ScoringQuery query, int mask, float[] scores, int blockSize) throws IOException {
+        assert BulkMask.validate(mask, blockSize);
         scoreBulk(query, blockSize, scores);
     }
 }

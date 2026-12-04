@@ -16,14 +16,11 @@ import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.IndexOutput;
-import org.apache.lucene.store.MMapDirectory;
-import org.apache.lucene.store.NIOFSDirectory;
 import org.elasticsearch.simdvec.AshInt4Row;
 import org.elasticsearch.simdvec.AshScorer;
 import org.elasticsearch.simdvec.BaseVectorizationTests;
 import org.elasticsearch.simdvec.BulkMask;
 import org.elasticsearch.simdvec.ScoringQuery;
-import org.elasticsearch.xpack.searchablesnapshots.store.SearchableSnapshotDirectoryFactory;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -39,11 +36,8 @@ import static org.hamcrest.Matchers.instanceOf;
  */
 public class AshInt4RowScorerTests extends BaseVectorizationTests {
 
-    public enum DirectoryType {
-        NIOFS,
-        MMAP,
-        SNAP
-    }
+    /** The most vectors a {@link BulkMask} can select from, so the largest bulk scored at once. */
+    private static final int MAX_BULK_SIZE = Integer.SIZE;
 
     private final DirectoryType directoryType;
 
@@ -58,7 +52,7 @@ public class AshInt4RowScorerTests extends BaseVectorizationTests {
 
     /**
      * Writes vectors whose dimensions are not always a multiple of 128 (so final 64-dimension chunks and padding are covered)
-     * and checks every tier against the reference, and that each consumes exactly the bytes of the vectors.
+     * and checks every provider against the reference, and that each consumes exactly the bytes of the vectors.
      */
     public void testScoresMatchReference() throws IOException {
         int nDims = randomIntBetween(1, 1100);
@@ -75,7 +69,7 @@ public class AshInt4RowScorerTests extends BaseVectorizationTests {
         AshInt4Row.Query int8Query = AshInt4Row.buildQuery(query, nDims);
         byte[] q8 = int8Query.q8().bytes();
 
-        try (Directory dir = newParametrizedDirectory()) {
+        try (Directory dir = newParametrizedDirectory(directoryType)) {
             try (IndexOutput out = dir.createOutput("rows.bin", IOContext.DEFAULT)) {
                 byte[] row = new byte[rowBytes];
                 for (int i = 0; i < numVectors; i++) {
@@ -85,21 +79,21 @@ public class AshInt4RowScorerTests extends BaseVectorizationTests {
                 CodecUtil.writeFooter(out);
             }
             try (IndexInput in = dir.openInput("rows.bin", IOContext.DEFAULT)) {
-                var providers = List.of(defaultProvider(), panamaProvider(), nativeProvider());
-                for (int t = 0; t < providers.size(); t++) {
+                var nativeProvider = nativeProvider();
+                for (var provider : List.of(defaultProvider(), panamaProvider(), nativeProvider)) {
                     IndexInput input = in.clone();
-                    AshScorer<ScoringQuery> scorer = providers.get(t).getVectorScorerFactory().newAshInt4RowScorer(input, nDims);
-                    if (t == providers.size() - 1 && NativeAshInt4RowScorer.supports(input)) {
+                    AshScorer<ScoringQuery> scorer = provider.getVectorScorerFactory().newAshInt4RowScorer(input, nDims);
+                    if (provider == nativeProvider && NativeAshInt4RowScorer.supports(input)) {
                         assertThat(scorer, instanceOf(NativeAshInt4RowScorer.class));
                     }
-                    float[] scores = new float[32];
+                    float[] scores = new float[MAX_BULK_SIZE];
                     for (int start = 0; start < numVectors;) {
-                        int count = Math.min(randomIntBetween(1, 32), numVectors - start);
+                        int count = Math.min(randomIntBetween(1, MAX_BULK_SIZE), numVectors - start);
                         int mask = BulkMask.all(count);
                         switch (randomIntBetween(0, 2)) {
                             case 0 -> scorer.scoreBulk(int8Query.q8(), count, scores);
                             case 1 -> {
-                                mask = randomIntBetween(1, Integer.MAX_VALUE) & BulkMask.all(count);
+                                mask &= randomInt();
                                 scorer.scoreBulkMasked(int8Query.q8(), mask, scores, count);
                             }
                             case 2 -> {
@@ -129,15 +123,17 @@ public class AshInt4RowScorerTests extends BaseVectorizationTests {
         float[] query = new float[nDims];
         byte[] levels = new byte[nDims];
         double exact = 0;
+        long levelSum = 0;
         for (int j = 0; j < nDims; j++) {
             query[j] = (float) random().nextGaussian();
             levels[j] = (byte) randomIntBetween(0, 15);
             exact += query[j] * (levels[j] - 7.5);
+            levelSum += levels[j];
         }
         AshInt4Row.Query int8Query = AshInt4Row.buildQuery(query, nDims);
         long raw = referenceDot(levels, 0, nDims, int8Query.q8().bytes());
-        // each query value is rounded by at most half a step, and multiplies a level of at most 15
-        assertThat((double) int8Query.dotProduct(raw), closeTo(exact, nDims * 0.5 * int8Query.scale() * 15 + 1e-2));
+        // each query value is rounded by at most half a step, and multiplies its level
+        assertThat((double) int8Query.dotProduct(raw), closeTo(exact, 0.5 * int8Query.scale() * levelSum + 1e-2));
     }
 
     private static long referenceDot(byte[] levels, int offset, int nDims, byte[] q8) {
@@ -148,11 +144,4 @@ public class AshInt4RowScorerTests extends BaseVectorizationTests {
         return sum;
     }
 
-    private Directory newParametrizedDirectory() throws IOException {
-        return switch (directoryType) {
-            case NIOFS -> new NIOFSDirectory(createTempDir());
-            case MMAP -> new MMapDirectory(createTempDir());
-            case SNAP -> SearchableSnapshotDirectoryFactory.newDirectory(createTempDir());
-        };
-    }
 }

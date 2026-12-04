@@ -37,6 +37,7 @@ public class AshInt4RowScorer implements AshScorer<ScoringQuery> {
 
     @Override
     public float score(ScoringQuery query) throws IOException {
+        assert query.bytes().length == paddedDims : "query of " + query.bytes().length + " bytes for " + paddedDims + " dims";
         byte[] row = heapScratch.apply(rowBytes);
         in.readBytes(row, 0, rowBytes);
         return dot(query.bytes(), row, 0);
@@ -56,6 +57,7 @@ public class AshInt4RowScorer implements AshScorer<ScoringQuery> {
 
     @Override
     public void scoreBulk(ScoringQuery query, int blockSize, float[] scores) throws IOException {
+        assert query.bytes().length == paddedDims : "query of " + query.bytes().length + " bytes for " + paddedDims + " dims";
         byte[] rows = heapScratch.apply(blockSize * rowBytes);
         in.readBytes(rows, 0, blockSize * rowBytes);
         for (int i = 0; i < blockSize; i++) {
@@ -65,6 +67,8 @@ public class AshInt4RowScorer implements AshScorer<ScoringQuery> {
 
     @Override
     public void scoreBulkMasked(ScoringQuery query, int mask, float[] scores, int blockSize) throws IOException {
+        assert BulkMask.validate(mask, blockSize);
+        assert query.bytes().length == paddedDims : "query of " + query.bytes().length + " bytes for " + paddedDims + " dims";
         byte[] rows = heapScratch.apply(blockSize * rowBytes);
         in.readBytes(rows, 0, blockSize * rowBytes);
         for (int i = 0; i < blockSize; i++) {
