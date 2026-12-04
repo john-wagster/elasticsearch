@@ -10,12 +10,11 @@
 package org.elasticsearch.index.codec.vectors.ash;
 
 import org.apache.lucene.store.IndexInput;
+import org.elasticsearch.simdvec.AshBlockScorer;
 import org.elasticsearch.simdvec.AshFastScan;
 import org.elasticsearch.simdvec.AshInt4Row;
 import org.elasticsearch.simdvec.AshPreparedQuery;
-import org.elasticsearch.simdvec.AshScorer;
 import org.elasticsearch.simdvec.ESVectorUtil;
-import org.elasticsearch.simdvec.ScoringQuery;
 
 import java.io.IOException;
 
@@ -79,7 +78,7 @@ enum AshCodeLayout {
     }
 
     /** Returns a scorer for codes in this layout, read from {@code input}. */
-    AshScorer<ScoringQuery> scorer(IndexInput input, int nDims) throws IOException {
+    AshBlockScorer scorer(IndexInput input, int nDims) throws IOException {
         return switch (this) {
             case FASTSCAN_1_BIT, FASTSCAN_2_BIT -> ESVectorUtil.getAshFastScanScorer(input, nDims, bitsPerDim);
             case INT4_ROW -> ESVectorUtil.getAshInt4RowScorer(input, nDims);

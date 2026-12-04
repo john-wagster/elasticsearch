@@ -94,12 +94,12 @@ final class PanamaVectorScorerFactory implements VectorScorerFactory {
     }
 
     @Override
-    public AshScorer<ScoringQuery> newAshFastScanScorer(IndexInput input, int nDims, int bitsPerDim) {
+    public AshBlockScorer newAshFastScanScorer(IndexInput input, int nDims, int bitsPerDim) {
         return new AshFastScanScorer(input, nDims, bitsPerDim);
     }
 
     @Override
-    public AshScorer<ScoringQuery> newAshInt4RowScorer(IndexInput input, int nDims) {
+    public AshBlockScorer newAshInt4RowScorer(IndexInput input, int nDims) {
         return new AshInt4RowScorer(input, nDims);
     }
 

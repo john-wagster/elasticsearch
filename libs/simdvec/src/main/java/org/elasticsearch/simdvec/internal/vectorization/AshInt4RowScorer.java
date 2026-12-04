@@ -10,8 +10,8 @@
 package org.elasticsearch.simdvec.internal.vectorization;
 
 import org.apache.lucene.store.IndexInput;
+import org.elasticsearch.simdvec.AshBlockScorer;
 import org.elasticsearch.simdvec.AshInt4Row;
-import org.elasticsearch.simdvec.AshScorer;
 import org.elasticsearch.simdvec.BulkMask;
 import org.elasticsearch.simdvec.ScoringQuery;
 import org.elasticsearch.simdvec.internal.HeapBufferScratch;
@@ -20,13 +20,13 @@ import java.io.IOException;
 
 /**
  * Scores 4-bit ASH codes in the {@link AshInt4Row} layout against an int8 query, returning {@code sum_j q8[j] * level[j]}.
- * This is the scalar implementation; {@link NativeAshInt4RowScorer} uses native kernels.
+ * This is the scalar implementation; {@link NativeAshInt4RowScorer} scores rows with native kernels.
  */
-public class AshInt4RowScorer implements AshScorer<ScoringQuery> {
+public final class AshInt4RowScorer implements AshBlockScorer {
 
-    final IndexInput in;
-    final int paddedDims;
-    final int rowBytes;
+    private final IndexInput in;
+    private final int paddedDims;
+    private final int rowBytes;
     private final HeapBufferScratch heapScratch = new HeapBufferScratch();
 
     public AshInt4RowScorer(IndexInput in, int nDims) {
@@ -35,18 +35,11 @@ public class AshInt4RowScorer implements AshScorer<ScoringQuery> {
         this.rowBytes = AshInt4Row.rowBytes(nDims);
     }
 
-    @Override
-    public float score(ScoringQuery query) throws IOException {
-        byte[] row = heapScratch.apply(rowBytes);
-        in.readBytes(row, 0, rowBytes);
-        return dot(query.bytes(), row, 0);
-    }
-
     private int dot(byte[] q, byte[] rows, int offset) {
         assert q.length == paddedDims : "query of " + q.length + " bytes for " + paddedDims + " dims";
         int sum = 0;
-        for (int chunk = 0; chunk < paddedDims; chunk += 128) {
-            int half = Math.min(128, paddedDims - chunk) / 2;
+        for (int chunk = 0; chunk < paddedDims; chunk += AshInt4Row.CHUNK_DIMS) {
+            int half = AshInt4Row.chunkHalf(paddedDims, chunk);
             for (int i = 0; i < half; i++) {
                 int b = rows[offset + chunk / 2 + i] & 0xFF;
                 sum += q[chunk + i] * (b & 0x0F) + q[chunk + half + i] * (b >>> 4);
@@ -57,11 +50,7 @@ public class AshInt4RowScorer implements AshScorer<ScoringQuery> {
 
     @Override
     public void scoreBulk(ScoringQuery query, int blockSize, float[] scores) throws IOException {
-        byte[] rows = heapScratch.apply(blockSize * rowBytes);
-        in.readBytes(rows, 0, blockSize * rowBytes);
-        for (int i = 0; i < blockSize; i++) {
-            scores[i] = dot(query.bytes(), rows, i * rowBytes);
-        }
+        scoreBulkMasked(query, BulkMask.all(blockSize), scores, blockSize);
     }
 
     @Override

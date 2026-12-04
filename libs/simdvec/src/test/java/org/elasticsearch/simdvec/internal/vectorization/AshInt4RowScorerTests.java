@@ -16,12 +16,13 @@ import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.IndexOutput;
+import org.elasticsearch.simdvec.AshBlockScorer;
 import org.elasticsearch.simdvec.AshInt4Row;
-import org.elasticsearch.simdvec.AshInt4RowTests;
-import org.elasticsearch.simdvec.AshScorer;
+import org.elasticsearch.simdvec.AshTestUtils;
 import org.elasticsearch.simdvec.BaseVectorizationTests;
 import org.elasticsearch.simdvec.BulkMask;
 import org.elasticsearch.simdvec.ScoringQuery;
+import org.elasticsearch.simdvec.SimdVecLibrary;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -31,8 +32,8 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.instanceOf;
 
 /**
- * Tests that the scalar and native {@link AshInt4RowScorer}s give, for rows packed by {@link AshInt4Row}, in bulk, masked and
- * one vector at a time, exactly the int8 dot product a scalar reference computes from the unpacked levels.
+ * Tests that the scalar and native {@link AshInt4RowScorer}s give, for rows packed by {@link AshInt4Row}, in bulk and masked,
+ * exactly the int8 dot product a scalar reference computes from the unpacked levels.
  */
 public class AshInt4RowScorerTests extends BaseVectorizationTests {
 
@@ -51,15 +52,16 @@ public class AshInt4RowScorerTests extends BaseVectorizationTests {
     }
 
     /**
-     * Writes vectors whose dimensions are not always a multiple of 128 (so final 64-dimension chunks and padding are covered)
-     * and checks the scalar and native scorers against the reference, and that each consumes exactly the bytes of the vectors.
+     * Writes vectors whose dimensions are not always a multiple of {@link AshInt4Row#CHUNK_DIMS} (so final half chunks and
+     * padding are covered) and checks the scalar and native scorers against the reference, and that each consumes exactly
+     * the bytes of the vectors.
      */
     public void testScoresMatchReference() throws IOException {
         int nDims = randomIntBetween(1, 1100);
         int numVectors = randomIntBetween(1, 100);
         int rowBytes = AshInt4Row.rowBytes(nDims);
-        byte[] levels = AshInt4RowTests.randomLevels(numVectors * nDims);
-        AshInt4Row.Query int8Query = AshInt4Row.buildQuery(randomFloatVector(nDims), nDims);
+        byte[] levels = AshTestUtils.randomLevels(random(), numVectors * nDims, AshInt4Row.BITS_PER_DIM);
+        ScoringQuery q8 = AshInt4Row.buildQuery(randomFloatVector(nDims), nDims).query();
 
         try (Directory dir = newParametrizedDirectory(directoryType)) {
             try (IndexOutput out = dir.createOutput("rows.bin", IOContext.DEFAULT)) {
@@ -72,20 +74,25 @@ public class AshInt4RowScorerTests extends BaseVectorizationTests {
             }
             try (IndexInput in = dir.openInput("rows.bin", IOContext.DEFAULT)) {
                 IndexInput nativeInput = in.clone();
-                AshScorer<ScoringQuery> nativeScorer = nativeProvider().getVectorScorerFactory().newAshInt4RowScorer(nativeInput, nDims);
-                if (NativeAshInt4RowScorer.supports(nativeInput)) {
+                AshBlockScorer nativeScorer = nativeProvider().getVectorScorerFactory().newAshInt4RowScorer(nativeInput, nDims);
+                if (directoryType == DirectoryType.MMAP && SimdVecLibrary.instance().isPresent() && JdkFeatures.SUPPORTS_HEAP_SEGMENTS) {
                     assertThat(nativeScorer, instanceOf(NativeAshInt4RowScorer.class));
                 }
-                assertScoresMatchReference(nativeScorer, nativeInput, int8Query.q8(), levels, nDims, numVectors);
+                assertScoresMatchReference(nativeScorer, nativeInput, q8, levels, nDims, numVectors);
                 IndexInput scalarInput = in.clone();
-                AshScorer<ScoringQuery> scalarScorer = new AshInt4RowScorer(scalarInput, nDims);
-                assertScoresMatchReference(scalarScorer, scalarInput, int8Query.q8(), levels, nDims, numVectors);
+                AshBlockScorer scalarScorer = defaultProvider().getVectorScorerFactory().newAshInt4RowScorer(scalarInput, nDims);
+                assertThat(scalarScorer, instanceOf(AshInt4RowScorer.class));
+                assertThat(
+                    panamaProvider().getVectorScorerFactory().newAshInt4RowScorer(in.clone(), nDims),
+                    instanceOf(AshInt4RowScorer.class)
+                );
+                assertScoresMatchReference(scalarScorer, scalarInput, q8, levels, nDims, numVectors);
             }
         }
     }
 
     private static void assertScoresMatchReference(
-        AshScorer<ScoringQuery> scorer,
+        AshBlockScorer scorer,
         IndexInput input,
         ScoringQuery q8,
         byte[] levels,
@@ -97,22 +104,15 @@ public class AshInt4RowScorerTests extends BaseVectorizationTests {
         for (int start = 0; start < numVectors;) {
             int count = Math.min(randomIntBetween(1, MAX_BULK_SIZE), numVectors - start);
             int mask = BulkMask.all(count);
-            switch (randomIntBetween(0, 2)) {
-                case 0 -> scorer.scoreBulk(q8, count, scores);
-                case 1 -> {
-                    mask &= randomInt();
-                    scorer.scoreBulkMasked(q8, mask, scores, count);
-                }
-                case 2 -> {
-                    for (int i = 0; i < count; i++) {
-                        scores[i] = scorer.score(q8);
-                    }
-                }
-                default -> throw new AssertionError();
+            if (randomBoolean()) {
+                scorer.scoreBulk(q8, count, scores);
+            } else {
+                mask = VectorScorerTestUtils.generateFilteredMask(random(), count, randomIntBetween(0, count));
+                scorer.scoreBulkMasked(q8, mask, scores, count);
             }
             for (int i = 0; i < count; i++) {
                 if (BulkMask.isSelected(mask, i)) {
-                    long expected = AshInt4RowTests.referenceDot(levels, (start + i) * nDims, nDims, q8.bytes());
+                    long expected = AshTestUtils.int4RowDot(levels, (start + i) * nDims, nDims, q8.bytes());
                     assertThat(name + " vector " + (start + i), (long) scores[i], equalTo(expected));
                 }
             }

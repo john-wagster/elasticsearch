@@ -1225,7 +1225,7 @@ public class AsymmetricHashingQuantizerTests extends ESTestCase {
 
     public void testInt8BlockEncoderMatchesFloatBlockEncoder() throws IOException {
         int dim = randomIntBetween(128, 512);
-        int bitsPerDim = randomIntBetween(1, 4);
+        int bitsPerDim = randomFrom(1, 2, 4);
         int nVectors = 100;
         // does not divide nVectors, so the last block is a partial one
         int maxBlockSize = 32;

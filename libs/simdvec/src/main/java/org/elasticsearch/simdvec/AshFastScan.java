@@ -27,19 +27,27 @@ package org.elasticsearch.simdvec;
  * {@code <q, code - center>} when its 4-bit value is {@code e}, where {@code center = (2^bitsPerDim - 1) / 2} centers the
  * unsigned levels. Entries are quantized to {@code [0, }{@link #MAX_ENTRY}{@code ]} with a per-group minimum and one scale
  * per query, so the integer sum of the looked-up entries {@code raw} of a document gives
- * {@code <q, code - center> ~= raw * invScale + bias}. The tables of two consecutive groups ({@code 2p}, {@code 2p + 1})
- * are stored next to each other, 32 bytes per pair.
+ * {@code <q, code - center> ~= raw * scale + bias}, see {@link AshPreparedQuery}. The tables of two consecutive groups
+ * ({@code 2p}, {@code 2p + 1}) are stored next to each other, 32 bytes per pair.
  *
  * <h2>Document layout</h2>
  * Documents are stored in blocks of up to {@link #BLOCK_SIZE} vectors, pair by pair: for each pair of groups {@code p}, one
  * byte per vector of the block, in vector order, holding group {@code 2p} in its low nibble and group {@code 2p + 1} in its
  * high nibble. A block of {@code n} vectors is therefore {@code n * pairs} bytes, the same as storing the vectors one after
- * the other, and the layout does not depend on the CPU it is scored on.
+ * the other, and the layout does not depend on the CPU it is scored on. The last block of a posting list is usually not
+ * full: it is stored with a stride of its own size rather than padded to {@link #BLOCK_SIZE}, which saves the codes of up to
+ * 31 vectors per posting list, at the cost of having to score it with the count it was packed with.
  */
 public final class AshFastScan {
 
     /** Documents per block, the number of vectors a kernel scores at once. */
     public static final int BLOCK_SIZE = 32;
+
+    /** Bits of a group, the unit a table lookup covers. */
+    public static final int GROUP_BITS = 4;
+
+    /** Entries of a group's table, one per value of the group. */
+    public static final int TABLE_ENTRIES = 1 << GROUP_BITS;
 
     /**
      * Largest table entry. Seven bits let the kernels add the entries of a pair of groups in a byte before widening them,
@@ -48,14 +56,18 @@ public final class AshFastScan {
     public static final int MAX_ENTRY = 127;
 
     /** Bytes of tables per pair of groups. */
-    public static final int TABLE_BYTES_PER_PAIR = 32;
+    public static final int TABLE_BYTES_PER_PAIR = 2 * TABLE_ENTRIES;
 
     private AshFastScan() {}
 
     /** Number of pairs of 4-bit groups of a vector, which is also its size in bytes. */
     public static int pairs(int nDims, int bitsPerDim) {
         checkBits(bitsPerDim);
-        int groups = (nDims * bitsPerDim + 3) / 4;
+        return checkedPairs(nDims, bitsPerDim);
+    }
+
+    private static int checkedPairs(int nDims, int bitsPerDim) {
+        int groups = (nDims * bitsPerDim + GROUP_BITS - 1) / GROUP_BITS;
         return (groups + 1) / 2;
     }
 
@@ -68,14 +80,14 @@ public final class AshFastScan {
         if (count < 1 || count > BLOCK_SIZE) {
             throw new IllegalArgumentException("block of " + count + " vectors, must be in [1, " + BLOCK_SIZE + "]");
         }
-        final int pairs = pairs(nDims, bitsPerDim);
-        final int dimsPerGroup = 4 / bitsPerDim;
+        final int pairs = checkedPairs(nDims, bitsPerDim);
+        final int dimsPerGroup = GROUP_BITS / bitsPerDim;
         for (int i = 0; i < count; i++) {
             final int base = i * nDims;
             for (int p = 0; p < pairs; p++) {
                 int lo = group(levels, base, nDims, 2 * p * dimsPerGroup, dimsPerGroup, bitsPerDim);
                 int hi = group(levels, base, nDims, (2 * p + 1) * dimsPerGroup, dimsPerGroup, bitsPerDim);
-                out[p * count + i] = (byte) (lo | (hi << 4));
+                out[p * count + i] = (byte) (lo | (hi << GROUP_BITS));
             }
         }
     }
@@ -91,36 +103,22 @@ public final class AshFastScan {
     }
 
     /**
-     * A query prepared for FastScan scoring: the lookup tables, and the affine map from the integer sum of the looked-up
-     * entries to the approximate dot product {@code <q, code - center>}.
+     * Builds the lookup tables for the projected query {@code q} of {@code nDims} dimensions, see the class documentation.
+     * The prepared query's scale is the inverse of the scale the entries were quantized with.
      */
-    public record Query(ScoringQuery tables, float invScale, float bias) implements AshPreparedQuery {
-        @Override
-        public ScoringQuery scoringQuery() {
-            return tables;
-        }
-
-        @Override
-        public float dotProduct(float raw) {
-            return Math.fma(raw, invScale, bias);
-        }
-    }
-
-    /** Builds the lookup tables for the projected query {@code q} of {@code nDims} dimensions, see the class documentation. */
-    public static Query buildQuery(float[] q, int nDims, int bitsPerDim) {
+    public static AshPreparedQuery buildQuery(float[] q, int nDims, int bitsPerDim) {
         checkBits(bitsPerDim);
-        final int dimsPerGroup = 4 / bitsPerDim;
+        final int dimsPerGroup = GROUP_BITS / bitsPerDim;
         final int mask = (1 << bitsPerDim) - 1;
         final float center = mask / 2.0f;
-        final int pairs = pairs(nDims, bitsPerDim);
-        final int groups = 2 * pairs;
-        final float[] tables = new float[groups * 16];
+        final int groups = 2 * checkedPairs(nDims, bitsPerDim);
+        final float[] tables = new float[groups * TABLE_ENTRIES];
         final float[] mins = new float[groups];
         float maxSpan = 0;
         for (int m = 0; m < groups; m++) {
             float min = Float.POSITIVE_INFINITY;
             float max = Float.NEGATIVE_INFINITY;
-            for (int e = 0; e < 16; e++) {
+            for (int e = 0; e < TABLE_ENTRIES; e++) {
                 float value = 0;
                 for (int s = 0; s < dimsPerGroup; s++) {
                     int dim = m * dimsPerGroup + s;
@@ -128,24 +126,24 @@ public final class AshFastScan {
                         value += q[dim] * (((e >>> (s * bitsPerDim)) & mask) - center);
                     }
                 }
-                tables[m * 16 + e] = value;
+                tables[m * TABLE_ENTRIES + e] = value;
                 min = Math.min(min, value);
                 max = Math.max(max, value);
             }
             mins[m] = min;
             maxSpan = Math.max(maxSpan, max - min);
         }
-        final float scale = maxSpan > 0 ? MAX_ENTRY / maxSpan : 1f;
-        final byte[] quantized = new byte[groups * 16];
+        final float tableScale = maxSpan > 0 ? MAX_ENTRY / maxSpan : 1f;
+        final byte[] quantized = new byte[groups * TABLE_ENTRIES];
         double bias = 0;
         for (int m = 0; m < groups; m++) {
             bias += mins[m];
-            for (int e = 0; e < 16; e++) {
-                int v = Math.round(scale * (tables[m * 16 + e] - mins[m]));
-                quantized[m * 16 + e] = (byte) Math.clamp(v, 0, MAX_ENTRY);
+            for (int e = 0; e < TABLE_ENTRIES; e++) {
+                int v = Math.round(tableScale * (tables[m * TABLE_ENTRIES + e] - mins[m]));
+                quantized[m * TABLE_ENTRIES + e] = (byte) Math.clamp(v, 0, MAX_ENTRY);
             }
         }
-        return new Query(new ScoringQuery(quantized), 1f / scale, (float) bias);
+        return new AshPreparedQuery(new ScoringQuery(quantized), 1f / tableScale, (float) bias);
     }
 
     private static void checkBits(int bitsPerDim) {

@@ -12,8 +12,9 @@ package org.elasticsearch.simdvec.internal.vectorization;
 import org.apache.lucene.store.IndexInput;
 import org.elasticsearch.lucene.store.IndexInputUtils;
 import org.elasticsearch.lucene.store.SegmentBufferScratch;
+import org.elasticsearch.simdvec.AshBlockScorer;
 import org.elasticsearch.simdvec.AshFastScan;
-import org.elasticsearch.simdvec.AshScorer;
+import org.elasticsearch.simdvec.BulkMask;
 import org.elasticsearch.simdvec.ScoringQuery;
 import org.elasticsearch.simdvec.SimdVecLibrary;
 import org.elasticsearch.simdvec.internal.HeapBufferScratch;
@@ -23,11 +24,12 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 /**
- * {@link AshFastScanScorer} scoring with the native {@code vec_ash_fastscan_bulk} kernel. The kernel always reads
- * {@link AshFastScan#BLOCK_SIZE} bytes per pair of groups, so a full block is scored in place, and the tail block of a posting
- * list, which is stored with a pair stride of its own size, is first spread to the full stride in a zeroed scratch segment.
+ * Scores blocks of codes in the {@link AshFastScan} layout with the native {@code vec_ash_fastscan_bulk} kernel, which gives
+ * the same sums as {@link AshFastScanScorer}. The kernel always reads {@link AshFastScan#BLOCK_SIZE} bytes per pair of groups,
+ * so a full block is scored in place, and the tail block of a posting list, which is stored with a pair stride of its own
+ * size, is first spread to the full stride in a zeroed scratch segment.
  */
-public final class NativeAshFastScanScorer extends AshFastScanScorer {
+public final class NativeAshFastScanScorer implements AshBlockScorer {
 
     private static final SimdVecLibrary DISTANCE_FUNCS = SimdVecLibrary.instance().orElse(null);
 
@@ -37,10 +39,12 @@ public final class NativeAshFastScanScorer extends AshFastScanScorer {
     }
 
     /** Returns a native scorer where possible, otherwise the scalar one. */
-    public static AshScorer<ScoringQuery> create(IndexInput in, int nDims, int bitsPerDim) {
+    public static AshBlockScorer create(IndexInput in, int nDims, int bitsPerDim) {
         return supports(in) ? new NativeAshFastScanScorer(in, nDims, bitsPerDim) : new AshFastScanScorer(in, nDims, bitsPerDim);
     }
 
+    private final IndexInput in;
+    private final int pairs;
     private final ScoringQuery.OffHeapCopy tablesCopy = new ScoringQuery.OffHeapCopy();
     private final SegmentBufferScratch scratch = new SegmentBufferScratch();
     private final SegmentBufferScratch tailScratch = new SegmentBufferScratch();
@@ -49,7 +53,8 @@ public final class NativeAshFastScanScorer extends AshFastScanScorer {
     private MemorySegment cachedScoresSegment;
 
     private NativeAshFastScanScorer(IndexInput in, int nDims, int bitsPerDim) {
-        super(in, nDims, bitsPerDim);
+        this.in = in;
+        this.pairs = AshFastScan.pairs(nDims, bitsPerDim);
     }
 
     private MemorySegment scoresSegment(float[] scores) {
@@ -83,5 +88,12 @@ public final class NativeAshFastScanScorer extends AshFastScanScorer {
             MemorySegment.copy(packed, p * blockSize, spread, ValueLayout.JAVA_BYTE, (long) p * AshFastScan.BLOCK_SIZE, blockSize);
         }
         DISTANCE_FUNCS.ashFastScanBulk(spread, tables, pairs, blockSize, scoresSegment);
+    }
+
+    @Override
+    public void scoreBulkMasked(ScoringQuery query, int mask, float[] scores, int blockSize) throws IOException {
+        assert BulkMask.validate(mask, blockSize);
+        // the vectors of a block are interleaved, so the kernel scores the whole block
+        scoreBulk(query, blockSize, scores);
     }
 }

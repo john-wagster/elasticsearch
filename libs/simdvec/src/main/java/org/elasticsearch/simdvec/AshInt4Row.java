@@ -15,29 +15,47 @@ package org.elasticsearch.simdvec;
  * 4-bit value a {@link AshFastScan} lookup is just a multiply, which these instructions do faster.
  *
  * <h2>Document layout</h2>
- * Vectors are stored one after the other, {@link #rowBytes} each: the dimensions, padded with zeros to a multiple of 64,
- * in chunks of 128 dimensions, where byte {@code i} of the chunk holds dimension {@code i} of the chunk in its low nibble and
- * dimension {@code 64 + i} in its high nibble. A final chunk of only 64 dimensions has byte {@code i} holding dimensions
- * {@code i} and {@code 32 + i}. Each half of the nibbles of a load then lines up with a contiguous range of the query for
- * loads of 16, 32 or 64 bytes alike, so the query is the same for every CPU.
+ * Vectors are stored one after the other, {@link #rowBytes} each: the dimensions, padded with zeros to a multiple of
+ * {@link #PAD_DIMS}, in chunks of {@link #CHUNK_DIMS} dimensions, where byte {@code i} of the chunk holds dimension
+ * {@code i} of the chunk in its low nibble and dimension {@code 64 + i} in its high nibble. A final chunk of only 64
+ * dimensions has byte {@code i} holding dimensions {@code i} and {@code 32 + i}, see {@link #chunkHalf}.
+ * <p>
+ * This is not the packed-nibble layout of Lucene's int4 vectors, which pairs dimension {@code i} with {@code dims / 2 + i}
+ * across the whole vector, high nibble first. Its kernels score an unsigned 4-bit query, which cannot hold this layout's
+ * signed int8 one, so they could not be shared in any case. Chunking keeps the dimensions of each 64-byte load next to each
+ * other: a load lines up with one contiguous range of the query, and the leading bytes of a row hold its leading
+ * dimensions. The whole-vector split would line any load width up with two ranges instead, which only matters for loads
+ * wider than 64 bytes.
  *
  * <h2>Query</h2>
- * The projected query is quantized symmetrically, {@code q[j] ~= scale * q8[j]} with {@code q8} in {@code [-127, 127]}, in
- * dimension order and padded like the documents. The kernels return {@code raw = sum_j q8[j] * level[j]} over the unsigned
- * levels, so {@code <q, code - center> ~= scale * raw - center * sum_j q[j]}, and no per-document sum of levels is needed.
+ * The projected query is quantized symmetrically, {@code q[j] ~= scale * q8[j]} with {@code q8} in
+ * {@code [-}{@link #MAX_QUERY_VALUE}{@code , }{@link #MAX_QUERY_VALUE}{@code ]}, in dimension order and padded like the
+ * documents. The kernels return {@code raw = sum_j q8[j] * level[j]} over the unsigned levels, so
+ * {@code <q, code - center> ~= scale * raw - center * sum_j q[j]}, and no per-document sum of levels is needed.
  */
 public final class AshInt4Row {
 
     /** Bits per dimension of the codes this layout holds. */
     public static final int BITS_PER_DIM = 4;
 
-    private static final float CENTER = ((1 << BITS_PER_DIM) - 1) / 2f;
+    /** Dimensions of a chunk, the nibbles of a 64-byte load. */
+    public static final int CHUNK_DIMS = 128;
+
+    /** Dimensions are padded to a multiple of this, so that a row ends in a full chunk or a half one. */
+    public static final int PAD_DIMS = CHUNK_DIMS / 2;
+
+    /** Largest magnitude of a quantized query value, symmetric so that zero stays exact. */
+    public static final int MAX_QUERY_VALUE = 127;
+
+    private static final int MAX_LEVEL = (1 << BITS_PER_DIM) - 1;
+
+    private static final float CENTER = MAX_LEVEL / 2f;
 
     private AshInt4Row() {}
 
-    /** Dimensions after padding to a multiple of 64. */
+    /** Dimensions after padding to a multiple of {@link #PAD_DIMS}. */
     public static int paddedDims(int nDims) {
-        return (nDims + 63) / 64 * 64;
+        return (nDims + PAD_DIMS - 1) / PAD_DIMS * PAD_DIMS;
     }
 
     /** Bytes per vector. */
@@ -45,15 +63,23 @@ public final class AshInt4Row {
         return paddedDims(nDims) / 2;
     }
 
+    /**
+     * Dimensions in each nibble half of the chunk that starts at dimension {@code chunkStart} of a row of {@code paddedDims}
+     * dimensions: byte {@code i} of the chunk holds dimensions {@code chunkStart + i} and {@code chunkStart + half + i}.
+     */
+    public static int chunkHalf(int paddedDims, int chunkStart) {
+        return Math.min(CHUNK_DIMS, paddedDims - chunkStart) / 2;
+    }
+
     /** Packs the {@code nDims} unsigned levels of one vector, from {@code levels[offset]}, into {@code out[outOffset ..]}. */
     public static void packRow(byte[] levels, int offset, int nDims, byte[] out, int outOffset) {
         int padded = paddedDims(nDims);
-        for (int chunk = 0; chunk < padded; chunk += 128) {
-            int half = Math.min(128, padded - chunk) / 2;
+        for (int chunk = 0; chunk < padded; chunk += CHUNK_DIMS) {
+            int half = chunkHalf(padded, chunk);
             for (int i = 0; i < half; i++) {
                 int lo = level(levels, offset, nDims, chunk + i);
                 int hi = level(levels, offset, nDims, chunk + half + i);
-                out[outOffset + chunk / 2 + i] = (byte) (lo | (hi << 4));
+                out[outOffset + chunk / 2 + i] = (byte) (lo | (hi << BITS_PER_DIM));
             }
         }
     }
@@ -63,36 +89,23 @@ public final class AshInt4Row {
             return 0;
         }
         int level = levels[offset + dim] & 0xFF;
-        assert level < 16 : "level " + level + " does not fit in 4 bits";
+        assert level <= MAX_LEVEL : "level " + level + " does not fit in " + BITS_PER_DIM + " bits";
         return level;
     }
 
-    /** A query quantized for the int4 row kernels. */
-    public record Query(ScoringQuery q8, float scale, float bias) implements AshPreparedQuery {
-        @Override
-        public ScoringQuery scoringQuery() {
-            return q8;
-        }
-
-        @Override
-        public float dotProduct(float raw) {
-            return Math.fma(raw, scale, bias);
-        }
-    }
-
     /** Quantizes the projected query {@code q} of {@code nDims} dimensions, see the class documentation. */
-    public static Query buildQuery(float[] q, int nDims) {
+    public static AshPreparedQuery buildQuery(float[] q, int nDims) {
         float maxAbs = 0;
         double sum = 0;
         for (int j = 0; j < nDims; j++) {
             maxAbs = Math.max(maxAbs, Math.abs(q[j]));
             sum += q[j];
         }
-        float scale = maxAbs > 0 ? maxAbs / 127f : 1f;
+        float scale = maxAbs > 0 ? maxAbs / MAX_QUERY_VALUE : 1f;
         byte[] q8 = new byte[paddedDims(nDims)];
         for (int j = 0; j < nDims; j++) {
-            q8[j] = (byte) Math.clamp(Math.round(q[j] / scale), -127, 127);
+            q8[j] = (byte) Math.clamp(Math.round(q[j] / scale), -MAX_QUERY_VALUE, MAX_QUERY_VALUE);
         }
-        return new Query(new ScoringQuery(q8), scale, (float) (-CENTER * sum));
+        return new AshPreparedQuery(new ScoringQuery(q8), scale, (float) (-CENTER * sum));
     }
 }

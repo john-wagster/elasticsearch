@@ -99,14 +99,14 @@ final class Native22VectorScorerFactory implements VectorScorerFactory {
     }
 
     @Override
-    public AshScorer<ScoringQuery> newAshFastScanScorer(IndexInput input, int nDims, int bitsPerDim) {
+    public AshBlockScorer newAshFastScanScorer(IndexInput input, int nDims, int bitsPerDim) {
         IndexInput unwrappedInput = FilterIndexInput.unwrapOnlyTest(input);
         unwrappedInput = MemorySegmentAccessInputAccess.unwrap(unwrappedInput);
         return NativeAshFastScanScorer.create(unwrappedInput, nDims, bitsPerDim);
     }
 
     @Override
-    public AshScorer<ScoringQuery> newAshInt4RowScorer(IndexInput input, int nDims) {
+    public AshBlockScorer newAshInt4RowScorer(IndexInput input, int nDims) {
         IndexInput unwrappedInput = FilterIndexInput.unwrapOnlyTest(input);
         unwrappedInput = MemorySegmentAccessInputAccess.unwrap(unwrappedInput);
         return NativeAshInt4RowScorer.create(unwrappedInput, nDims);

@@ -16,12 +16,13 @@ import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.IndexOutput;
+import org.elasticsearch.simdvec.AshBlockScorer;
 import org.elasticsearch.simdvec.AshFastScan;
-import org.elasticsearch.simdvec.AshFastScanTests;
-import org.elasticsearch.simdvec.AshScorer;
+import org.elasticsearch.simdvec.AshTestUtils;
 import org.elasticsearch.simdvec.BaseVectorizationTests;
 import org.elasticsearch.simdvec.BulkMask;
 import org.elasticsearch.simdvec.ScoringQuery;
+import org.elasticsearch.simdvec.SimdVecLibrary;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -53,22 +54,31 @@ public class AshFastScanScorerTests extends BaseVectorizationTests {
     /**
      * Writes a posting list of full blocks and a tail block, with random dimensions that often leave the last group or pair
      * partly padded, and checks the scalar and native scorers against the reference, in bulk and masked, and that each
-     * consumes exactly the bytes of the blocks. The native kernels sum table entries in 16 bits and widen the sums every
-     * {@link #KERNEL_FLUSH_PAIRS} pairs, so some vectors span several flushes, some with every entry at its maximum.
+     * consumes exactly the bytes of the blocks.
      */
     public void testScoresMatchReference() throws IOException {
         int bitsPerDim = randomFrom(1, 2);
-        int nDims = randomBoolean()
-            ? randomIntBetween(1, 600)
-            : randomIntBetween((KERNEL_FLUSH_PAIRS + 1) * 8 / bitsPerDim, (2 * KERNEL_FLUSH_PAIRS + 20) * 8 / bitsPerDim);
+        int nDims = randomIntBetween(1, 600);
+        assertScorersMatchReference(nDims, bitsPerDim, AshFastScan.buildQuery(randomFloatVector(nDims), nDims, bitsPerDim).query());
+    }
+
+    /**
+     * The native kernels add table entries in 16-bit lanes and widen the sums every {@link #KERNEL_FLUSH_PAIRS} pairs of
+     * groups: vectors spanning more than one flush, with every table entry at its maximum, give the largest sums the lanes
+     * ever hold.
+     */
+    public void testLargestSumsAcrossKernelFlushes() throws IOException {
+        int bitsPerDim = randomFrom(1, 2);
+        int nDims = randomIntBetween((KERNEL_FLUSH_PAIRS + 1) * 8 / bitsPerDim, (2 * KERNEL_FLUSH_PAIRS + 20) * 8 / bitsPerDim);
+        byte[] tables = new byte[AshFastScan.pairs(nDims, bitsPerDim) * AshFastScan.TABLE_BYTES_PER_PAIR];
+        Arrays.fill(tables, (byte) AshFastScan.MAX_ENTRY);
+        assertScorersMatchReference(nDims, bitsPerDim, new ScoringQuery(tables));
+    }
+
+    private void assertScorersMatchReference(int nDims, int bitsPerDim, ScoringQuery tables) throws IOException {
         int numVectors = AshFastScan.BLOCK_SIZE * randomIntBetween(0, 3) + randomIntBetween(1, AshFastScan.BLOCK_SIZE);
         int pairs = AshFastScan.pairs(nDims, bitsPerDim);
-        byte[] levels = AshFastScanTests.randomLevels(numVectors * nDims, bitsPerDim);
-        AshFastScan.Query fastScanQuery = AshFastScan.buildQuery(randomFloatVector(nDims), nDims, bitsPerDim);
-        assertThat(fastScanQuery.tables().bytes().length, equalTo(pairs * AshFastScan.TABLE_BYTES_PER_PAIR));
-        // tables of only the largest entries give the largest sums the 16-bit lanes ever hold
-        ScoringQuery scoringQuery = randomBoolean() ? fastScanQuery.tables() : maxEntryTables(pairs);
-
+        byte[] levels = AshTestUtils.randomLevels(random(), numVectors * nDims, bitsPerDim);
         try (Directory dir = newParametrizedDirectory(directoryType)) {
             try (IndexOutput out = dir.createOutput("fastscan.bin", IOContext.DEFAULT)) {
                 byte[] block = new byte[AshFastScan.BLOCK_SIZE * pairs];
@@ -82,53 +92,52 @@ public class AshFastScanScorerTests extends BaseVectorizationTests {
             }
             try (IndexInput in = dir.openInput("fastscan.bin", IOContext.DEFAULT)) {
                 IndexInput nativeInput = in.clone();
-                AshScorer<ScoringQuery> nativeScorer = nativeProvider().getVectorScorerFactory()
+                AshBlockScorer nativeScorer = nativeProvider().getVectorScorerFactory()
                     .newAshFastScanScorer(nativeInput, nDims, bitsPerDim);
-                if (NativeAshFastScanScorer.supports(nativeInput)) {
+                if (directoryType == DirectoryType.MMAP && SimdVecLibrary.instance().isPresent() && JdkFeatures.SUPPORTS_HEAP_SEGMENTS) {
                     assertThat(nativeScorer, instanceOf(NativeAshFastScanScorer.class));
                 }
-                assertScoresMatchReference(nativeScorer, nativeInput, scoringQuery, levels, nDims, bitsPerDim, numVectors);
+                assertScoresMatchReference(nativeScorer, nativeInput, tables, levels, nDims, bitsPerDim, numVectors);
                 IndexInput scalarInput = in.clone();
-                AshScorer<ScoringQuery> scalarScorer = new AshFastScanScorer(scalarInput, nDims, bitsPerDim);
-                assertScoresMatchReference(scalarScorer, scalarInput, scoringQuery, levels, nDims, bitsPerDim, numVectors);
+                AshBlockScorer scalarScorer = defaultProvider().getVectorScorerFactory()
+                    .newAshFastScanScorer(scalarInput, nDims, bitsPerDim);
+                assertThat(scalarScorer, instanceOf(AshFastScanScorer.class));
+                assertThat(
+                    panamaProvider().getVectorScorerFactory().newAshFastScanScorer(in.clone(), nDims, bitsPerDim),
+                    instanceOf(AshFastScanScorer.class)
+                );
+                assertScoresMatchReference(scalarScorer, scalarInput, tables, levels, nDims, bitsPerDim, numVectors);
             }
         }
     }
 
     private static void assertScoresMatchReference(
-        AshScorer<ScoringQuery> scorer,
+        AshBlockScorer scorer,
         IndexInput input,
-        ScoringQuery scoringQuery,
+        ScoringQuery tables,
         byte[] levels,
         int nDims,
         int bitsPerDim,
         int numVectors
     ) throws IOException {
         String name = scorer.getClass().getSimpleName();
-        expectThrows(UnsupportedOperationException.class, () -> scorer.score(scoringQuery));
         float[] scores = new float[AshFastScan.BLOCK_SIZE];
         for (int start = 0; start < numVectors; start += AshFastScan.BLOCK_SIZE) {
             int count = Math.min(AshFastScan.BLOCK_SIZE, numVectors - start);
             int mask = BulkMask.all(count);
             if (randomBoolean()) {
-                scorer.scoreBulk(scoringQuery, count, scores);
+                scorer.scoreBulk(tables, count, scores);
             } else {
-                mask &= randomInt();
-                scorer.scoreBulkMasked(scoringQuery, mask, scores, count);
+                mask = VectorScorerTestUtils.generateFilteredMask(random(), count, randomIntBetween(0, count));
+                scorer.scoreBulkMasked(tables, mask, scores, count);
             }
             for (int i = 0; i < count; i++) {
                 if (BulkMask.isSelected(mask, i)) {
-                    long expected = AshFastScanTests.referenceSum(levels, (start + i) * nDims, nDims, bitsPerDim, scoringQuery.bytes());
+                    long expected = AshTestUtils.fastScanSum(levels, (start + i) * nDims, nDims, bitsPerDim, tables.bytes());
                     assertThat(name + " vector " + (start + i), (long) scores[i], equalTo(expected));
                 }
             }
         }
         assertThat(name, input.getFilePointer(), equalTo((long) numVectors * AshFastScan.pairs(nDims, bitsPerDim)));
-    }
-
-    private static ScoringQuery maxEntryTables(int pairs) {
-        byte[] tables = new byte[pairs * AshFastScan.TABLE_BYTES_PER_PAIR];
-        Arrays.fill(tables, (byte) AshFastScan.MAX_ENTRY);
-        return new ScoringQuery(tables);
     }
 }

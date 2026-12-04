@@ -23,10 +23,10 @@ import org.elasticsearch.index.codec.vectors.diskbbq.PostingMetadata;
 import org.elasticsearch.index.codec.vectors.diskbbq.SlicedBlockRange;
 import org.elasticsearch.search.vectors.BulkKnnCollector;
 import org.elasticsearch.search.vectors.QueryTransformCache;
+import org.elasticsearch.simdvec.AshBlockScorer;
 import org.elasticsearch.simdvec.AshFastScan;
 import org.elasticsearch.simdvec.AshInt4Row;
 import org.elasticsearch.simdvec.AshPreparedQuery;
-import org.elasticsearch.simdvec.AshScorer;
 import org.elasticsearch.simdvec.BulkMask;
 import org.elasticsearch.simdvec.ESVectorUtil;
 import org.elasticsearch.simdvec.ScoringQuery;
@@ -50,7 +50,7 @@ import static org.elasticsearch.simdvec.ES940OSQVectorsScorer.BULK_SIZE;
  * is stored contiguously for all vectors in the block, matching the OSQ correction format.
  * <p>
  * The projected query is prepared once per query and projection matrix, as {@link AshFastScan} lookup tables or an
- * {@link AshInt4Row} int8 query, and an {@link AshScorer} scores the codes of a block against it, reading directly from the
+ * {@link AshInt4Row} int8 query, and an {@link AshBlockScorer} scores the codes of a block against it, reading directly from the
  * {@link IndexInput} to avoid heap copies when backed by mmap. Both account for the centering of the codes, so a vector's
  * approximate dot product only needs its scale and offset.
  * <p>
@@ -100,7 +100,7 @@ public class AshPostingsVisitor implements IVFVectorsReader.PostingVisitor {
             new ProjectedQueryKey(projection.id(), layout),
             () -> prepareQuery(projection, query, layout)
         );
-        AshScorer<ScoringQuery> scorer = layout.scorer(indexInput, projection.nDims());
+        AshBlockScorer scorer = layout.scorer(indexInput, projection.nDims());
         return new AshPostingsVisitor(
             query,
             similarityFunction,
@@ -212,7 +212,7 @@ public class AshPostingsVisitor implements IVFVectorsReader.PostingVisitor {
     final CheckedIntFunction<float[], IOException> centroidReader;
 
     // The scorer, the prepared query it scores against, and the conversion of approximate dot products to scores
-    final AshScorer<ScoringQuery> scorer;
+    final AshBlockScorer scorer;
     final AshPreparedQuery preparedQuery;
     final ScoreTransform similarityConverter;
 
@@ -252,7 +252,7 @@ public class AshPostingsVisitor implements IVFVectorsReader.PostingVisitor {
     AshPostingsVisitor(
         float[] query,
         VectorSimilarityFunction similarityFunction,
-        AshScorer<ScoringQuery> scorer,
+        AshBlockScorer scorer,
         AshPreparedQuery preparedQuery,
         IndexInput indexInput,
         Bits acceptDocs,
@@ -327,7 +327,7 @@ public class AshPostingsVisitor implements IVFVectorsReader.PostingVisitor {
         }
 
         // Step 1: Read packed codes via the scorer (produces raw dot products).
-        ScoringQuery scorerQuery = preparedQuery.scoringQuery();
+        ScoringQuery scorerQuery = preparedQuery.query();
         if (docsToScore < blockSize) {
             scorer.scoreBulkMasked(scorerQuery, mask, scores, blockSize);
         } else {
