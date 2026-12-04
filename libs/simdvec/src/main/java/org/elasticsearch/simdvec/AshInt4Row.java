@@ -31,7 +31,7 @@ public final class AshInt4Row {
     /** Bits per dimension of the codes this layout holds. */
     public static final int BITS_PER_DIM = 4;
 
-    private static final float CENTER = 7.5f;
+    private static final float CENTER = ((1 << BITS_PER_DIM) - 1) / 2f;
 
     private AshInt4Row() {}
 

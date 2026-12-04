@@ -29,8 +29,8 @@ import java.io.IOException;
  */
 public class AshFastScanScorer implements AshScorer<ScoringQuery> {
 
-    protected final IndexInput in;
-    protected final int pairs;
+    final IndexInput in;
+    final int pairs;
     private final HeapBufferScratch heapScratch = new HeapBufferScratch();
 
     public AshFastScanScorer(IndexInput in, int nDims, int bitsPerDim) {

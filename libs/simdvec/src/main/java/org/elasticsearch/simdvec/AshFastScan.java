@@ -16,17 +16,19 @@ package org.elasticsearch.simdvec;
  * does not depend on that precision.
  *
  * <h2>Groups and tables</h2>
- * The projected dimensions of a vector are split into consecutive 4-bit groups of {@code 4 / bitsPerDim} dimensions:
- * group {@code m} holds dimensions {@code m * g .. m * g + g - 1}, dimension {@code s} of the group in bits
- * {@code s * bitsPerDim} of its 4-bit value. The number of groups is rounded up to an even number, padding with groups that
- * are always 0 (and so are the trailing dimensions of a partial group).
+ * The projected dimensions of a vector are split into consecutive 4-bit groups of
+ * {@code dimsPerGroup = 4 / bitsPerDim} dimensions: group {@code m} holds dimensions
+ * {@code m * dimsPerGroup .. (m + 1) * dimsPerGroup - 1}, dimension {@code s} of the group in bits {@code s * bitsPerDim}
+ * of its 4-bit value. The number of groups is rounded up to an even number, padding with groups that are always 0 (and so
+ * are the trailing dimensions of a partial group).
  * <p>
  * For a projected query {@code q}, group {@code m} has a table of 16 entries: entry {@code e} approximates
- * {@code sum_s q[m * g + s] * (level_s(e) - center)}, the contribution of the group to {@code <q, code>} when its 4-bit
- * value is {@code e}, where {@code center = (2^bitsPerDim - 1) / 2} centers the unsigned levels. Entries are quantized to
- * {@code [0, }{@link #MAX_ENTRY}{@code ]} with a per-group minimum and one scale per query, so the integer sum of the looked-up
- * entries {@code raw} of a document gives {@code <q, code> ~= raw * invScale + bias}. The tables of two consecutive groups
- * ({@code 2p}, {@code 2p + 1}) are stored next to each other, 32 bytes per pair.
+ * {@code sum_s q[m * dimsPerGroup + s] * (level_s(e) - center)}, the contribution of the group to
+ * {@code <q, code - center>} when its 4-bit value is {@code e}, where {@code center = (2^bitsPerDim - 1) / 2} centers the
+ * unsigned levels. Entries are quantized to {@code [0, }{@link #MAX_ENTRY}{@code ]} with a per-group minimum and one scale
+ * per query, so the integer sum of the looked-up entries {@code raw} of a document gives
+ * {@code <q, code - center> ~= raw * invScale + bias}. The tables of two consecutive groups ({@code 2p}, {@code 2p + 1})
+ * are stored next to each other, 32 bytes per pair.
  *
  * <h2>Document layout</h2>
  * Documents are stored in blocks of up to {@link #BLOCK_SIZE} vectors, pair by pair: for each pair of groups {@code p}, one
@@ -67,20 +69,20 @@ public final class AshFastScan {
             throw new IllegalArgumentException("block of " + count + " vectors, must be in [1, " + BLOCK_SIZE + "]");
         }
         final int pairs = pairs(nDims, bitsPerDim);
-        final int g = 4 / bitsPerDim;
+        final int dimsPerGroup = 4 / bitsPerDim;
         for (int i = 0; i < count; i++) {
             final int base = i * nDims;
             for (int p = 0; p < pairs; p++) {
-                int lo = group(levels, base, nDims, 2 * p * g, g, bitsPerDim);
-                int hi = group(levels, base, nDims, (2 * p + 1) * g, g, bitsPerDim);
+                int lo = group(levels, base, nDims, 2 * p * dimsPerGroup, dimsPerGroup, bitsPerDim);
+                int hi = group(levels, base, nDims, (2 * p + 1) * dimsPerGroup, dimsPerGroup, bitsPerDim);
                 out[p * count + i] = (byte) (lo | (hi << 4));
             }
         }
     }
 
-    private static int group(byte[] levels, int base, int nDims, int firstDim, int g, int bitsPerDim) {
+    private static int group(byte[] levels, int base, int nDims, int firstDim, int dimsPerGroup, int bitsPerDim) {
         int v = 0;
-        for (int s = 0; s < g && firstDim + s < nDims; s++) {
+        for (int s = 0; s < dimsPerGroup && firstDim + s < nDims; s++) {
             int level = levels[base + firstDim + s] & 0xFF;
             assert level < 1 << bitsPerDim : "level " + level + " does not fit in " + bitsPerDim + " bits";
             v |= level << (s * bitsPerDim);
@@ -107,7 +109,7 @@ public final class AshFastScan {
     /** Builds the lookup tables for the projected query {@code q} of {@code nDims} dimensions, see the class documentation. */
     public static Query buildQuery(float[] q, int nDims, int bitsPerDim) {
         checkBits(bitsPerDim);
-        final int g = 4 / bitsPerDim;
+        final int dimsPerGroup = 4 / bitsPerDim;
         final int mask = (1 << bitsPerDim) - 1;
         final float center = mask / 2.0f;
         final int pairs = pairs(nDims, bitsPerDim);
@@ -119,16 +121,16 @@ public final class AshFastScan {
             float min = Float.POSITIVE_INFINITY;
             float max = Float.NEGATIVE_INFINITY;
             for (int e = 0; e < 16; e++) {
-                float t = 0;
-                for (int s = 0; s < g; s++) {
-                    int dim = m * g + s;
+                float value = 0;
+                for (int s = 0; s < dimsPerGroup; s++) {
+                    int dim = m * dimsPerGroup + s;
                     if (dim < nDims) {
-                        t += q[dim] * (((e >>> (s * bitsPerDim)) & mask) - center);
+                        value += q[dim] * (((e >>> (s * bitsPerDim)) & mask) - center);
                     }
                 }
-                tables[m * 16 + e] = t;
-                min = Math.min(min, t);
-                max = Math.max(max, t);
+                tables[m * 16 + e] = value;
+                min = Math.min(min, value);
+                max = Math.max(max, value);
             }
             mins[m] = min;
             maxSpan = Math.max(maxSpan, max - min);

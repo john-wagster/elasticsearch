@@ -16,8 +16,8 @@ import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.IndexOutput;
-import org.elasticsearch.common.util.ArrayUtils;
 import org.elasticsearch.simdvec.AshFastScan;
+import org.elasticsearch.simdvec.AshFastScanTests;
 import org.elasticsearch.simdvec.AshScorer;
 import org.elasticsearch.simdvec.BaseVectorizationTests;
 import org.elasticsearch.simdvec.BulkMask;
@@ -25,15 +25,14 @@ import org.elasticsearch.simdvec.ScoringQuery;
 
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.List;
 
-import static org.hamcrest.Matchers.closeTo;
+import static org.elasticsearch.index.codec.vectors.VectorTestUtils.randomFloatVector;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.instanceOf;
 
 /**
- * Tests {@link AshFastScan} packing and tables, and that the scalar and native {@link AshFastScanScorer}s give, for full and
- * tail blocks, exactly the sum of table entries a scalar reference computes from the unpacked levels.
+ * Tests that the scalar and native {@link AshFastScanScorer}s give, for blocks packed by {@link AshFastScan}, full and tail
+ * ones, exactly the sum of table entries a scalar reference computes from the unpacked levels.
  */
 public class AshFastScanScorerTests extends BaseVectorizationTests {
 
@@ -41,46 +40,34 @@ public class AshFastScanScorerTests extends BaseVectorizationTests {
     private static final int KERNEL_FLUSH_PAIRS = 256;
 
     private final DirectoryType directoryType;
-    private final int bitsPerDim;
 
-    public AshFastScanScorerTests(DirectoryType directoryType, int bitsPerDim) {
+    public AshFastScanScorerTests(DirectoryType directoryType) {
         this.directoryType = directoryType;
-        this.bitsPerDim = bitsPerDim;
     }
 
     @ParametersFactory
     public static Iterable<Object[]> parametersFactory() {
-        return () -> List.of(1, 2)
-            .stream()
-            .flatMap(bits -> Arrays.stream(DirectoryType.values()).map(d -> ArrayUtils.prepend(d, new Object[] { bits })))
-            .iterator();
+        return () -> Arrays.stream(DirectoryType.values()).map(d -> new Object[] { d }).iterator();
     }
 
     /**
      * Writes a posting list of full blocks and a tail block, with random dimensions that often leave the last group or pair
-     * partly padded, and checks every provider against the reference, in bulk and masked, and that each consumes exactly the
-     * bytes of the blocks. The native kernels sum table entries in 16 bits and widen the sums every
+     * partly padded, and checks the scalar and native scorers against the reference, in bulk and masked, and that each
+     * consumes exactly the bytes of the blocks. The native kernels sum table entries in 16 bits and widen the sums every
      * {@link #KERNEL_FLUSH_PAIRS} pairs, so some vectors span several flushes, some with every entry at its maximum.
      */
     public void testScoresMatchReference() throws IOException {
+        int bitsPerDim = randomFrom(1, 2);
         int nDims = randomBoolean()
             ? randomIntBetween(1, 600)
             : randomIntBetween((KERNEL_FLUSH_PAIRS + 1) * 8 / bitsPerDim, (2 * KERNEL_FLUSH_PAIRS + 20) * 8 / bitsPerDim);
         int numVectors = AshFastScan.BLOCK_SIZE * randomIntBetween(0, 3) + randomIntBetween(1, AshFastScan.BLOCK_SIZE);
         int pairs = AshFastScan.pairs(nDims, bitsPerDim);
-        byte[] levels = new byte[numVectors * nDims];
-        for (int i = 0; i < levels.length; i++) {
-            levels[i] = (byte) randomIntBetween(0, (1 << bitsPerDim) - 1);
-        }
-        float[] query = new float[nDims];
-        for (int j = 0; j < nDims; j++) {
-            query[j] = (float) random().nextGaussian();
-        }
-        AshFastScan.Query fastScanQuery = AshFastScan.buildQuery(query, nDims, bitsPerDim);
+        byte[] levels = AshFastScanTests.randomLevels(numVectors * nDims, bitsPerDim);
+        AshFastScan.Query fastScanQuery = AshFastScan.buildQuery(randomFloatVector(nDims), nDims, bitsPerDim);
         assertThat(fastScanQuery.tables().bytes().length, equalTo(pairs * AshFastScan.TABLE_BYTES_PER_PAIR));
         // tables of only the largest entries give the largest sums the 16-bit lanes ever hold
         ScoringQuery scoringQuery = randomBoolean() ? fastScanQuery.tables() : maxEntryTables(pairs);
-        byte[] tables = scoringQuery.bytes();
 
         try (Directory dir = newParametrizedDirectory(directoryType)) {
             try (IndexOutput out = dir.createOutput("fastscan.bin", IOContext.DEFAULT)) {
@@ -94,54 +81,49 @@ public class AshFastScanScorerTests extends BaseVectorizationTests {
                 CodecUtil.writeFooter(out);
             }
             try (IndexInput in = dir.openInput("fastscan.bin", IOContext.DEFAULT)) {
-                var nativeProvider = nativeProvider();
-                for (var provider : List.of(defaultProvider(), panamaProvider(), nativeProvider)) {
-                    IndexInput input = in.clone();
-                    AshScorer<ScoringQuery> scorer = provider.getVectorScorerFactory().newAshFastScanScorer(input, nDims, bitsPerDim);
-                    if (provider == nativeProvider && NativeAshFastScanScorer.supports(input)) {
-                        assertThat(scorer, instanceOf(NativeAshFastScanScorer.class));
-                    }
-                    expectThrows(UnsupportedOperationException.class, () -> scorer.score(scoringQuery));
-                    float[] scores = new float[AshFastScan.BLOCK_SIZE];
-                    for (int start = 0; start < numVectors; start += AshFastScan.BLOCK_SIZE) {
-                        int count = Math.min(AshFastScan.BLOCK_SIZE, numVectors - start);
-                        int mask = BulkMask.all(count);
-                        if (randomBoolean()) {
-                            scorer.scoreBulk(scoringQuery, count, scores);
-                        } else {
-                            mask &= randomInt();
-                            scorer.scoreBulkMasked(scoringQuery, mask, scores, count);
-                        }
-                        for (int i = 0; i < count; i++) {
-                            if (BulkMask.isSelected(mask, i)) {
-                                long expected = referenceSum(levels, (start + i) * nDims, nDims, tables);
-                                assertThat(scorer + " vector " + (start + i), (long) scores[i], equalTo(expected));
-                            }
-                        }
-                    }
-                    assertThat(input.getFilePointer(), equalTo((long) numVectors * pairs));
+                IndexInput nativeInput = in.clone();
+                AshScorer<ScoringQuery> nativeScorer = nativeProvider().getVectorScorerFactory()
+                    .newAshFastScanScorer(nativeInput, nDims, bitsPerDim);
+                if (NativeAshFastScanScorer.supports(nativeInput)) {
+                    assertThat(nativeScorer, instanceOf(NativeAshFastScanScorer.class));
                 }
+                assertScoresMatchReference(nativeScorer, nativeInput, scoringQuery, levels, nDims, bitsPerDim, numVectors);
+                IndexInput scalarInput = in.clone();
+                AshScorer<ScoringQuery> scalarScorer = new AshFastScanScorer(scalarInput, nDims, bitsPerDim);
+                assertScoresMatchReference(scalarScorer, scalarInput, scoringQuery, levels, nDims, bitsPerDim, numVectors);
             }
         }
     }
 
-    /** The integer sum of a vector's table entries maps back to its dot product with the query to within the table rounding. */
-    public void testTablesApproximateDotProduct() {
-        int nDims = randomIntBetween(1, 1024);
-        float center = ((1 << bitsPerDim) - 1) / 2f;
-        float[] query = new float[nDims];
-        byte[] levels = new byte[nDims];
-        double exact = 0;
-        for (int j = 0; j < nDims; j++) {
-            query[j] = (float) random().nextGaussian();
-            levels[j] = (byte) randomIntBetween(0, (1 << bitsPerDim) - 1);
-            exact += query[j] * (levels[j] - center);
+    private static void assertScoresMatchReference(
+        AshScorer<ScoringQuery> scorer,
+        IndexInput input,
+        ScoringQuery scoringQuery,
+        byte[] levels,
+        int nDims,
+        int bitsPerDim,
+        int numVectors
+    ) throws IOException {
+        String name = scorer.getClass().getSimpleName();
+        expectThrows(UnsupportedOperationException.class, () -> scorer.score(scoringQuery));
+        float[] scores = new float[AshFastScan.BLOCK_SIZE];
+        for (int start = 0; start < numVectors; start += AshFastScan.BLOCK_SIZE) {
+            int count = Math.min(AshFastScan.BLOCK_SIZE, numVectors - start);
+            int mask = BulkMask.all(count);
+            if (randomBoolean()) {
+                scorer.scoreBulk(scoringQuery, count, scores);
+            } else {
+                mask &= randomInt();
+                scorer.scoreBulkMasked(scoringQuery, mask, scores, count);
+            }
+            for (int i = 0; i < count; i++) {
+                if (BulkMask.isSelected(mask, i)) {
+                    long expected = AshFastScanTests.referenceSum(levels, (start + i) * nDims, nDims, bitsPerDim, scoringQuery.bytes());
+                    assertThat(name + " vector " + (start + i), (long) scores[i], equalTo(expected));
+                }
+            }
         }
-        AshFastScan.Query fastScanQuery = AshFastScan.buildQuery(query, nDims, bitsPerDim);
-        long raw = referenceSum(levels, 0, nDims, fastScanQuery.tables().bytes());
-        // each entry is rounded by at most half a step of invScale
-        int groups = 2 * AshFastScan.pairs(nDims, bitsPerDim);
-        assertThat((double) fastScanQuery.dotProduct(raw), closeTo(exact, groups * 0.5 * fastScanQuery.invScale() + 1e-3));
+        assertThat(name, input.getFilePointer(), equalTo((long) numVectors * AshFastScan.pairs(nDims, bitsPerDim)));
     }
 
     private static ScoringQuery maxEntryTables(int pairs) {
@@ -149,20 +131,4 @@ public class AshFastScanScorerTests extends BaseVectorizationTests {
         Arrays.fill(tables, (byte) AshFastScan.MAX_ENTRY);
         return new ScoringQuery(tables);
     }
-
-    /** Sums the table entries of a vector's 4-bit groups, computed directly from its levels rather than a packed block. */
-    private long referenceSum(byte[] levels, int offset, int nDims, byte[] tables) {
-        int g = 4 / bitsPerDim;
-        int groups = 2 * AshFastScan.pairs(nDims, bitsPerDim);
-        long sum = 0;
-        for (int m = 0; m < groups; m++) {
-            int nibble = 0;
-            for (int s = 0; s < g && m * g + s < nDims; s++) {
-                nibble |= levels[offset + m * g + s] << (s * bitsPerDim);
-            }
-            sum += tables[m * 16 + nibble];
-        }
-        return sum;
-    }
-
 }

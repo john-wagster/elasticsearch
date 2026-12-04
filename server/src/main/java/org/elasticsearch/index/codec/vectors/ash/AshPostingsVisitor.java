@@ -64,11 +64,6 @@ public class AshPostingsVisitor implements IVFVectorsReader.PostingVisitor {
     /** Bytes of the largest per-vector corrections: scale, offset, and for EUCLIDEAN vecCentroidDot and vecCentroidSqDist. */
     static final int MAX_CORRECTION_BYTES = 4 * Float.BYTES;
 
-    /** Bytes of packed codes per vector of {@code nDims} projected dimensions encoded with {@code bitsPerDim} bits. */
-    public static int codeBytes(int nDims, int bitsPerDim) {
-        return bitsPerDim == AshInt4Row.BITS_PER_DIM ? AshInt4Row.rowBytes(nDims) : AshFastScan.pairs(nDims, bitsPerDim);
-    }
-
     /** Bytes of correction data per vector: scale and offset, plus vecCentroidDot and vecCentroidSqDist for EUCLIDEAN. */
     public static int correctionBytes(VectorSimilarityFunction similarityFunction) {
         return similarityFunction == VectorSimilarityFunction.EUCLIDEAN ? 4 * Float.BYTES : 2 * Float.BYTES;
@@ -100,13 +95,12 @@ public class AshPostingsVisitor implements IVFVectorsReader.PostingVisitor {
         CheckedIntFunction<float[], IOException> centroidReader,
         QueryTransformCache transformCache
     ) throws IOException {
+        AshCodeLayout layout = AshCodeLayout.forBits(bitsPerDim);
         AshPreparedQuery preparedQuery = transformCache.getSharedQuery(
-            new ProjectedQueryKey(projection.id(), bitsPerDim),
-            () -> prepareQuery(projection, query, bitsPerDim)
+            new ProjectedQueryKey(projection.id(), layout),
+            () -> prepareQuery(projection, query, layout)
         );
-        AshScorer<ScoringQuery> scorer = bitsPerDim == AshInt4Row.BITS_PER_DIM
-            ? ESVectorUtil.getAshInt4RowScorer(indexInput, projection.nDims())
-            : ESVectorUtil.getAshFastScanScorer(indexInput, projection.nDims(), bitsPerDim);
+        AshScorer<ScoringQuery> scorer = layout.scorer(indexInput, projection.nDims());
         return new AshPostingsVisitor(
             query,
             similarityFunction,
@@ -114,7 +108,7 @@ public class AshPostingsVisitor implements IVFVectorsReader.PostingVisitor {
             preparedQuery,
             indexInput,
             acceptDocs,
-            codeBytes(projection.nDims(), bitsPerDim),
+            layout.codeBytes(projection.nDims()),
             correctionBytes(similarityFunction),
             similarityConverter(similarityFunction),
             centroidReader
@@ -172,15 +166,12 @@ public class AshPostingsVisitor implements IVFVectorsReader.PostingVisitor {
      * those of a single vector: two segments whose projections have the same id have the same W, so they project the query
      * the same way, and with the same document bits they prepare it the same way.
      */
-    record ProjectedQueryKey(UUID matrixId, int bitsPerDim) {}
+    record ProjectedQueryKey(UUID matrixId, AshCodeLayout layout) {}
 
-    /** Projects the query through W and prepares it for codes of {@code bitsPerDim} bits. */
-    static AshPreparedQuery prepareQuery(AshQueryProjection projection, float[] query, int bitsPerDim) {
+    /** Projects the query through W and prepares it for codes in {@code layout}. */
+    static AshPreparedQuery prepareQuery(AshQueryProjection projection, float[] query, AshCodeLayout layout) {
         // queryTransformed = W^T @ query
-        float[] queryTransformed = projection.projectQuery(query);
-        return bitsPerDim == AshInt4Row.BITS_PER_DIM
-            ? AshInt4Row.buildQuery(queryTransformed, projection.nDims())
-            : AshFastScan.buildQuery(queryTransformed, projection.nDims(), bitsPerDim);
+        return layout.prepareQuery(projection.projectQuery(query), projection.nDims());
     }
 
     /**

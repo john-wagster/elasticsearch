@@ -18,15 +18,14 @@ import java.io.IOException;
  * <p>
  * Implementations read packed codes from an {@link org.apache.lucene.store.IndexInput} and compute raw (uncorrected)
  * integer dot products, which the layout's {@link AshPreparedQuery#dotProduct} maps back to approximate dot products. The
- * caller is responsible for applying per-vector corrections (scale, offset) after the codes have been read. The
- * {@link AshFastScan} layout interleaves the vectors of a block, so it can only be scored in bulk.
+ * caller is responsible for applying per-vector corrections (scale, offset) after the codes have been read.
  */
 public interface AshScorer<T> {
 
     /**
      * Score a single vector. Advances the IndexInput past one vector's packed code bytes.
      *
-     * @throws UnsupportedOperationException if the layout interleaves the vectors of a block
+     * @throws UnsupportedOperationException if the layout only supports bulk scoring
      */
     float score(T query) throws IOException;
 

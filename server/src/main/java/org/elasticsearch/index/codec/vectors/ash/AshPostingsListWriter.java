@@ -29,7 +29,6 @@ import org.elasticsearch.index.codec.vectors.diskbbq.OverspillAssignments;
 import org.elasticsearch.logging.LogManager;
 import org.elasticsearch.logging.Logger;
 import org.elasticsearch.simdvec.AshFastScan;
-import org.elasticsearch.simdvec.AshInt4Row;
 import org.elasticsearch.simdvec.ESVectorUtil;
 
 import java.io.IOException;
@@ -206,9 +205,9 @@ public class AshPostingsListWriter {
         final PackedLongValues.Builder offsets = PackedLongValues.monotonicBuilder(PackedInts.COMPACT);
         final PackedLongValues.Builder lengths = PackedLongValues.monotonicBuilder(PackedInts.COMPACT);
         final int bitsPerDim = ashConfig.bitsPerDim();
-        // codes are packed from the unsigned levels of a whole block: 4 bit ones as rows, others in the FastScan layout
-        final boolean int4Rows = bitsPerDim == AshInt4Row.BITS_PER_DIM;
-        final int packedCodeBytes = AshPostingsVisitor.codeBytes(nDims, bitsPerDim);
+        // codes are packed from the unsigned levels of a whole block, in the layout of their bits
+        final AshCodeLayout layout = AshCodeLayout.forBits(bitsPerDim);
+        final int packedCodeBytes = layout.codeBytes(nDims);
         final int correctionBytes = AshPostingsVisitor.correctionBytes(similarityFunction);
         final float centerOffset = ((1 << bitsPerDim) - 1) / 2.0f;
         final int[] docIds = new int[maxPostingListSize];
@@ -320,13 +319,7 @@ public class AshPostingsListWriter {
                             BitUtil.VH_LE_FLOAT.set(blockCorrectionsBuf, vcsdBase + jOff, blockVecCentroidSqDists[encodeOffset + j]);
                         }
                     }
-                    if (int4Rows) {
-                        for (int j = 0; j < blockSize; j++) {
-                            AshInt4Row.packRow(blockLevels, j * nDims, nDims, blockCodesBuf, j * packedCodeBytes);
-                        }
-                    } else {
-                        AshFastScan.packBlock(blockLevels, blockSize, nDims, bitsPerDim, blockCodesBuf);
-                    }
+                    layout.packBlock(blockLevels, blockSize, nDims, blockCodesBuf);
                     // Write packed codes, then all corrections in one call
                     postingsOutput.writeBytes(blockCodesBuf, 0, blockSize * packedCodeBytes);
                     postingsOutput.writeBytes(blockCorrectionsBuf, 0, blockSize * correctionBytes);

@@ -24,9 +24,9 @@ import java.io.IOException;
  */
 public class AshInt4RowScorer implements AshScorer<ScoringQuery> {
 
-    protected final IndexInput in;
-    protected final int paddedDims;
-    protected final int rowBytes;
+    final IndexInput in;
+    final int paddedDims;
+    final int rowBytes;
     private final HeapBufferScratch heapScratch = new HeapBufferScratch();
 
     public AshInt4RowScorer(IndexInput in, int nDims) {
@@ -37,13 +37,13 @@ public class AshInt4RowScorer implements AshScorer<ScoringQuery> {
 
     @Override
     public float score(ScoringQuery query) throws IOException {
-        assert query.bytes().length == paddedDims : "query of " + query.bytes().length + " bytes for " + paddedDims + " dims";
         byte[] row = heapScratch.apply(rowBytes);
         in.readBytes(row, 0, rowBytes);
         return dot(query.bytes(), row, 0);
     }
 
     private int dot(byte[] q, byte[] rows, int offset) {
+        assert q.length == paddedDims : "query of " + q.length + " bytes for " + paddedDims + " dims";
         int sum = 0;
         for (int chunk = 0; chunk < paddedDims; chunk += 128) {
             int half = Math.min(128, paddedDims - chunk) / 2;
@@ -57,7 +57,6 @@ public class AshInt4RowScorer implements AshScorer<ScoringQuery> {
 
     @Override
     public void scoreBulk(ScoringQuery query, int blockSize, float[] scores) throws IOException {
-        assert query.bytes().length == paddedDims : "query of " + query.bytes().length + " bytes for " + paddedDims + " dims";
         byte[] rows = heapScratch.apply(blockSize * rowBytes);
         in.readBytes(rows, 0, blockSize * rowBytes);
         for (int i = 0; i < blockSize; i++) {
@@ -68,7 +67,6 @@ public class AshInt4RowScorer implements AshScorer<ScoringQuery> {
     @Override
     public void scoreBulkMasked(ScoringQuery query, int mask, float[] scores, int blockSize) throws IOException {
         assert BulkMask.validate(mask, blockSize);
-        assert query.bytes().length == paddedDims : "query of " + query.bytes().length + " bytes for " + paddedDims + " dims";
         byte[] rows = heapScratch.apply(blockSize * rowBytes);
         in.readBytes(rows, 0, blockSize * rowBytes);
         for (int i = 0; i < blockSize; i++) {

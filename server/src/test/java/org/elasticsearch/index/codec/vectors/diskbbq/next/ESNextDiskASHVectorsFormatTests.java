@@ -337,8 +337,7 @@ public class ESNextDiskASHVectorsFormatTests extends ESBaseKnnVectorsFormatTestC
     public void testMixedBitsSegments() throws IOException {
         int dims = random().nextInt(512, 1024);
         int oldBits = 2;
-        // not 8: scoring needs at least as many query bits as document bits, and the query bits are 4
-        int newBits = randomFrom(1, 3, 4);
+        int newBits = randomFrom(1, 4);
         try (Directory dir = newDirectory()) {
             int docsPerWriter = random().nextInt(50, 100);
             for (int bits : new int[] { oldBits, newBits }) {

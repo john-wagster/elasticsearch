@@ -1,0 +1,88 @@
+/*
+ * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+ * or more contributor license agreements. Licensed under the "Elastic License
+ * 2.0", the "GNU Affero General Public License v3.0 only", and the "Server Side
+ * Public License v 1"; you may not use this file except in compliance with, at
+ * your election, the "Elastic License 2.0", the "GNU Affero General Public
+ * License v3.0 only", or the "Server Side Public License, v 1".
+ */
+
+package org.elasticsearch.index.codec.vectors.ash;
+
+import org.apache.lucene.store.IndexInput;
+import org.elasticsearch.simdvec.AshFastScan;
+import org.elasticsearch.simdvec.AshInt4Row;
+import org.elasticsearch.simdvec.AshPreparedQuery;
+import org.elasticsearch.simdvec.AshScorer;
+import org.elasticsearch.simdvec.ESVectorUtil;
+import org.elasticsearch.simdvec.ScoringQuery;
+
+import java.io.IOException;
+
+/**
+ * The layout ASH document codes are written in, which follows from their bits per dimension: 1 and 2 bit codes are in the
+ * {@link AshFastScan} layout, scored with lookup tables, and 4 bit codes in the {@link AshInt4Row} layout, scored against an
+ * int8 query. The writer packs codes and the reader prepares queries and scorers through the same layout, so the two always
+ * agree on it.
+ */
+enum AshCodeLayout {
+    FASTSCAN_1_BIT(1),
+    FASTSCAN_2_BIT(2),
+    INT4_ROW(AshInt4Row.BITS_PER_DIM);
+
+    private final int bitsPerDim;
+
+    AshCodeLayout(int bitsPerDim) {
+        this.bitsPerDim = bitsPerDim;
+    }
+
+    /** Returns the layout of codes with {@code bitsPerDim} bits per dimension. */
+    static AshCodeLayout forBits(int bitsPerDim) {
+        return switch (bitsPerDim) {
+            case 1 -> FASTSCAN_1_BIT;
+            case 2 -> FASTSCAN_2_BIT;
+            case 4 -> INT4_ROW;
+            default -> throw new IllegalArgumentException("ASH codes have 1, 2 or 4 bits per dimension, got " + bitsPerDim);
+        };
+    }
+
+    /** Bytes of codes per vector of {@code nDims} projected dimensions. */
+    int codeBytes(int nDims) {
+        return switch (this) {
+            case FASTSCAN_1_BIT, FASTSCAN_2_BIT -> AshFastScan.pairs(nDims, bitsPerDim);
+            case INT4_ROW -> AshInt4Row.rowBytes(nDims);
+        };
+    }
+
+    /**
+     * Packs a block of {@code count} vectors, given as unsigned levels ({@code count * nDims} of them, vector after vector),
+     * into {@code out[0 .. count * codeBytes(nDims))}.
+     */
+    void packBlock(byte[] levels, int count, int nDims, byte[] out) {
+        switch (this) {
+            case FASTSCAN_1_BIT, FASTSCAN_2_BIT -> AshFastScan.packBlock(levels, count, nDims, bitsPerDim, out);
+            case INT4_ROW -> {
+                int rowBytes = AshInt4Row.rowBytes(nDims);
+                for (int i = 0; i < count; i++) {
+                    AshInt4Row.packRow(levels, i * nDims, nDims, out, i * rowBytes);
+                }
+            }
+        }
+    }
+
+    /** Prepares the projected query {@code q} of {@code nDims} dimensions for scoring codes in this layout. */
+    AshPreparedQuery prepareQuery(float[] q, int nDims) {
+        return switch (this) {
+            case FASTSCAN_1_BIT, FASTSCAN_2_BIT -> AshFastScan.buildQuery(q, nDims, bitsPerDim);
+            case INT4_ROW -> AshInt4Row.buildQuery(q, nDims);
+        };
+    }
+
+    /** Returns a scorer for codes in this layout, read from {@code input}. */
+    AshScorer<ScoringQuery> scorer(IndexInput input, int nDims) throws IOException {
+        return switch (this) {
+            case FASTSCAN_1_BIT, FASTSCAN_2_BIT -> ESVectorUtil.getAshFastScanScorer(input, nDims, bitsPerDim);
+            case INT4_ROW -> ESVectorUtil.getAshInt4RowScorer(input, nDims);
+        };
+    }
+}

@@ -17,6 +17,7 @@ import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.IndexOutput;
 import org.elasticsearch.simdvec.AshInt4Row;
+import org.elasticsearch.simdvec.AshInt4RowTests;
 import org.elasticsearch.simdvec.AshScorer;
 import org.elasticsearch.simdvec.BaseVectorizationTests;
 import org.elasticsearch.simdvec.BulkMask;
@@ -24,15 +25,14 @@ import org.elasticsearch.simdvec.ScoringQuery;
 
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.List;
 
-import static org.hamcrest.Matchers.closeTo;
+import static org.elasticsearch.index.codec.vectors.VectorTestUtils.randomFloatVector;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.instanceOf;
 
 /**
- * Tests {@link AshInt4Row} packing and query quantization, and that the scalar and native {@link AshInt4RowScorer}s give, in
- * bulk, masked and one vector at a time, exactly the int8 dot product a scalar reference computes from the unpacked levels.
+ * Tests that the scalar and native {@link AshInt4RowScorer}s give, for rows packed by {@link AshInt4Row}, in bulk, masked and
+ * one vector at a time, exactly the int8 dot product a scalar reference computes from the unpacked levels.
  */
 public class AshInt4RowScorerTests extends BaseVectorizationTests {
 
@@ -52,22 +52,14 @@ public class AshInt4RowScorerTests extends BaseVectorizationTests {
 
     /**
      * Writes vectors whose dimensions are not always a multiple of 128 (so final 64-dimension chunks and padding are covered)
-     * and checks every provider against the reference, and that each consumes exactly the bytes of the vectors.
+     * and checks the scalar and native scorers against the reference, and that each consumes exactly the bytes of the vectors.
      */
     public void testScoresMatchReference() throws IOException {
         int nDims = randomIntBetween(1, 1100);
         int numVectors = randomIntBetween(1, 100);
         int rowBytes = AshInt4Row.rowBytes(nDims);
-        byte[] levels = new byte[numVectors * nDims];
-        for (int i = 0; i < levels.length; i++) {
-            levels[i] = (byte) randomIntBetween(0, 15);
-        }
-        float[] query = new float[nDims];
-        for (int j = 0; j < nDims; j++) {
-            query[j] = (float) random().nextGaussian();
-        }
-        AshInt4Row.Query int8Query = AshInt4Row.buildQuery(query, nDims);
-        byte[] q8 = int8Query.q8().bytes();
+        byte[] levels = AshInt4RowTests.randomLevels(numVectors * nDims);
+        AshInt4Row.Query int8Query = AshInt4Row.buildQuery(randomFloatVector(nDims), nDims);
 
         try (Directory dir = newParametrizedDirectory(directoryType)) {
             try (IndexOutput out = dir.createOutput("rows.bin", IOContext.DEFAULT)) {
@@ -79,69 +71,53 @@ public class AshInt4RowScorerTests extends BaseVectorizationTests {
                 CodecUtil.writeFooter(out);
             }
             try (IndexInput in = dir.openInput("rows.bin", IOContext.DEFAULT)) {
-                var nativeProvider = nativeProvider();
-                for (var provider : List.of(defaultProvider(), panamaProvider(), nativeProvider)) {
-                    IndexInput input = in.clone();
-                    AshScorer<ScoringQuery> scorer = provider.getVectorScorerFactory().newAshInt4RowScorer(input, nDims);
-                    if (provider == nativeProvider && NativeAshInt4RowScorer.supports(input)) {
-                        assertThat(scorer, instanceOf(NativeAshInt4RowScorer.class));
-                    }
-                    float[] scores = new float[MAX_BULK_SIZE];
-                    for (int start = 0; start < numVectors;) {
-                        int count = Math.min(randomIntBetween(1, MAX_BULK_SIZE), numVectors - start);
-                        int mask = BulkMask.all(count);
-                        switch (randomIntBetween(0, 2)) {
-                            case 0 -> scorer.scoreBulk(int8Query.q8(), count, scores);
-                            case 1 -> {
-                                mask &= randomInt();
-                                scorer.scoreBulkMasked(int8Query.q8(), mask, scores, count);
-                            }
-                            case 2 -> {
-                                for (int i = 0; i < count; i++) {
-                                    scores[i] = scorer.score(int8Query.q8());
-                                }
-                            }
-                            default -> throw new AssertionError();
-                        }
-                        for (int i = 0; i < count; i++) {
-                            if (BulkMask.isSelected(mask, i)) {
-                                long expected = referenceDot(levels, (start + i) * nDims, nDims, q8);
-                                assertThat(scorer + " vector " + (start + i), (long) scores[i], equalTo(expected));
-                            }
-                        }
-                        start += count;
-                    }
-                    assertThat(input.getFilePointer(), equalTo((long) numVectors * rowBytes));
+                IndexInput nativeInput = in.clone();
+                AshScorer<ScoringQuery> nativeScorer = nativeProvider().getVectorScorerFactory().newAshInt4RowScorer(nativeInput, nDims);
+                if (NativeAshInt4RowScorer.supports(nativeInput)) {
+                    assertThat(nativeScorer, instanceOf(NativeAshInt4RowScorer.class));
                 }
+                assertScoresMatchReference(nativeScorer, nativeInput, int8Query.q8(), levels, nDims, numVectors);
+                IndexInput scalarInput = in.clone();
+                AshScorer<ScoringQuery> scalarScorer = new AshInt4RowScorer(scalarInput, nDims);
+                assertScoresMatchReference(scalarScorer, scalarInput, int8Query.q8(), levels, nDims, numVectors);
             }
         }
     }
 
-    /** The int8 dot product maps back to the query's dot product with the centered levels to within the query rounding. */
-    public void testQueryApproximatesDotProduct() {
-        int nDims = randomIntBetween(1, 1100);
-        float[] query = new float[nDims];
-        byte[] levels = new byte[nDims];
-        double exact = 0;
-        long levelSum = 0;
-        for (int j = 0; j < nDims; j++) {
-            query[j] = (float) random().nextGaussian();
-            levels[j] = (byte) randomIntBetween(0, 15);
-            exact += query[j] * (levels[j] - 7.5);
-            levelSum += levels[j];
+    private static void assertScoresMatchReference(
+        AshScorer<ScoringQuery> scorer,
+        IndexInput input,
+        ScoringQuery q8,
+        byte[] levels,
+        int nDims,
+        int numVectors
+    ) throws IOException {
+        String name = scorer.getClass().getSimpleName();
+        float[] scores = new float[MAX_BULK_SIZE];
+        for (int start = 0; start < numVectors;) {
+            int count = Math.min(randomIntBetween(1, MAX_BULK_SIZE), numVectors - start);
+            int mask = BulkMask.all(count);
+            switch (randomIntBetween(0, 2)) {
+                case 0 -> scorer.scoreBulk(q8, count, scores);
+                case 1 -> {
+                    mask &= randomInt();
+                    scorer.scoreBulkMasked(q8, mask, scores, count);
+                }
+                case 2 -> {
+                    for (int i = 0; i < count; i++) {
+                        scores[i] = scorer.score(q8);
+                    }
+                }
+                default -> throw new AssertionError();
+            }
+            for (int i = 0; i < count; i++) {
+                if (BulkMask.isSelected(mask, i)) {
+                    long expected = AshInt4RowTests.referenceDot(levels, (start + i) * nDims, nDims, q8.bytes());
+                    assertThat(name + " vector " + (start + i), (long) scores[i], equalTo(expected));
+                }
+            }
+            start += count;
         }
-        AshInt4Row.Query int8Query = AshInt4Row.buildQuery(query, nDims);
-        long raw = referenceDot(levels, 0, nDims, int8Query.q8().bytes());
-        // each query value is rounded by at most half a step, and multiplies its level
-        assertThat((double) int8Query.dotProduct(raw), closeTo(exact, 0.5 * int8Query.scale() * levelSum + 1e-2));
+        assertThat(name, input.getFilePointer(), equalTo((long) numVectors * AshInt4Row.rowBytes(nDims)));
     }
-
-    private static long referenceDot(byte[] levels, int offset, int nDims, byte[] q8) {
-        long sum = 0;
-        for (int j = 0; j < nDims; j++) {
-            sum += (long) q8[j] * levels[offset + j];
-        }
-        return sum;
-    }
-
 }
