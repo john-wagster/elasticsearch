@@ -17,15 +17,15 @@ package org.elasticsearch.simdvec;
  * <h2>Document layout</h2>
  * Vectors are stored one after the other, {@link #rowBytes} each: the dimensions, padded with zeros to a multiple of
  * {@link #PAD_DIMS}, in chunks of {@link #CHUNK_DIMS} dimensions, where byte {@code i} of the chunk holds dimension
- * {@code i} of the chunk in its low nibble and dimension {@code 64 + i} in its high nibble. A final chunk of only 64
- * dimensions has byte {@code i} holding dimensions {@code i} and {@code 32 + i}, see {@link #chunkHalf}.
+ * {@code i} of the chunk in its low nibble and dimension {@code CHUNK_DIMS / 2 + i} in its high nibble. A final chunk of only
+ * {@link #PAD_DIMS} dimensions has byte {@code i} holding dimensions {@code i} and {@code PAD_DIMS / 2 + i}, see
+ * {@link #chunkHalf}.
  * <p>
  * This is not the packed-nibble layout of Lucene's int4 vectors, which pairs dimension {@code i} with {@code dims / 2 + i}
  * across the whole vector, high nibble first. Its kernels score an unsigned 4-bit query, which cannot hold this layout's
- * signed int8 one, so they could not be shared in any case. Chunking keeps the dimensions of each 64-byte load next to each
- * other: a load lines up with one contiguous range of the query, and the leading bytes of a row hold its leading
- * dimensions. The whole-vector split would line any load width up with two ranges instead, which only matters for loads
- * wider than 64 bytes.
+ * signed int8 one, so they could not be shared in any case. Chunking keeps the dimensions of each 64-byte load together:
+ * a load lines up with one contiguous range of the query, so a row and the query are both read front to back, and the
+ * leading bytes of a row hold its leading dimensions.
  *
  * <h2>Query</h2>
  * The projected query is quantized symmetrically, {@code q[j] ~= scale * q8[j]} with {@code q8} in

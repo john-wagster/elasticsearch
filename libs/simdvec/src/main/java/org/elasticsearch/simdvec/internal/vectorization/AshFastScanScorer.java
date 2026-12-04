@@ -48,8 +48,10 @@ public final class AshFastScanScorer implements AshBlockScorer {
             int sum = 0;
             for (int p = 0; p < pairs; p++) {
                 int b = codes[p * blockSize + i] & 0xFF;
+                int lo = b & (AshFastScan.TABLE_ENTRIES - 1);
+                int hi = b >>> AshFastScan.GROUP_BITS;
                 int t = p * AshFastScan.TABLE_BYTES_PER_PAIR;
-                sum += tables[t + (b & 0x0F)] + tables[t + AshFastScan.TABLE_ENTRIES + (b >>> 4)];
+                sum += tables[t + lo] + tables[t + AshFastScan.TABLE_ENTRIES + hi];
             }
             scores[i] = sum;
         }

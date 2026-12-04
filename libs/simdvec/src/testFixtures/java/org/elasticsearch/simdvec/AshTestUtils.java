@@ -9,8 +9,6 @@
 
 package org.elasticsearch.simdvec;
 
-import org.elasticsearch.simdvec.internal.vectorization.VectorScorerTestUtils;
-
 import java.util.Random;
 
 /**
@@ -24,12 +22,8 @@ public final class AshTestUtils {
     /** Returns {@code count} random unsigned levels of {@code bitsPerDim} bits. */
     public static byte[] randomLevels(Random random, int count, int bitsPerDim) {
         byte[] levels = new byte[count];
-        if (bitsPerDim == AshInt4Row.BITS_PER_DIM) {
-            VectorScorerTestUtils.randomInt4Bytes(random, levels);
-        } else {
-            for (int i = 0; i < count; i++) {
-                levels[i] = (byte) random.nextInt(1 << bitsPerDim);
-            }
+        for (int i = 0; i < count; i++) {
+            levels[i] = (byte) random.nextInt(1 << bitsPerDim);
         }
         return levels;
     }

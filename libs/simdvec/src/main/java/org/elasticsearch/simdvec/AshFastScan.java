@@ -63,10 +63,10 @@ public final class AshFastScan {
     /** Number of pairs of 4-bit groups of a vector, which is also its size in bytes. */
     public static int pairs(int nDims, int bitsPerDim) {
         checkBits(bitsPerDim);
-        return checkedPairs(nDims, bitsPerDim);
+        return computePairs(nDims, bitsPerDim);
     }
 
-    private static int checkedPairs(int nDims, int bitsPerDim) {
+    private static int computePairs(int nDims, int bitsPerDim) {
         int groups = (nDims * bitsPerDim + GROUP_BITS - 1) / GROUP_BITS;
         return (groups + 1) / 2;
     }
@@ -80,7 +80,7 @@ public final class AshFastScan {
         if (count < 1 || count > BLOCK_SIZE) {
             throw new IllegalArgumentException("block of " + count + " vectors, must be in [1, " + BLOCK_SIZE + "]");
         }
-        final int pairs = checkedPairs(nDims, bitsPerDim);
+        final int pairs = computePairs(nDims, bitsPerDim);
         final int dimsPerGroup = GROUP_BITS / bitsPerDim;
         for (int i = 0; i < count; i++) {
             final int base = i * nDims;
@@ -111,7 +111,7 @@ public final class AshFastScan {
         final int dimsPerGroup = GROUP_BITS / bitsPerDim;
         final int mask = (1 << bitsPerDim) - 1;
         final float center = mask / 2.0f;
-        final int groups = 2 * checkedPairs(nDims, bitsPerDim);
+        final int groups = 2 * computePairs(nDims, bitsPerDim);
         final float[] tables = new float[groups * TABLE_ENTRIES];
         final float[] mins = new float[groups];
         float maxSpan = 0;

@@ -29,10 +29,10 @@ public class AshFastScanTests extends ESTestCase {
             exact += query[j] * (levels[j] - center);
         }
         AshPreparedQuery prepared = AshFastScan.buildQuery(query, nDims, bitsPerDim);
-        int pairs = AshFastScan.pairs(nDims, bitsPerDim);
-        assertThat(prepared.query().bytes().length, equalTo(pairs * AshFastScan.TABLE_BYTES_PER_PAIR));
+        int groups = 2 * AshFastScan.pairs(nDims, bitsPerDim);
+        assertThat(prepared.query().bytes().length, equalTo(groups * AshFastScan.TABLE_ENTRIES));
         long raw = AshTestUtils.fastScanSum(levels, 0, nDims, bitsPerDim, prepared.query().bytes());
-        // each entry of each group is rounded by at most half a step of the prepared scale
-        assertThat((double) prepared.dotProduct(raw), closeTo(exact, 2 * pairs * 0.5 * prepared.scale() + 1e-3));
+        // the entry of each group is rounded by at most half a step of the prepared scale
+        assertThat((double) prepared.dotProduct(raw), closeTo(exact, groups * 0.5 * prepared.scale() + 1e-3));
     }
 }
