@@ -45,6 +45,12 @@ import java.util.function.IntUnaryOperator;
  *   <li>Per-vector scale and offset are stored for dot product reconstruction</li>
  * </ol>
  * <p>
+ * The code carries the direction of a vector and the scale its magnitude, so ASH is a gain-shape quantizer. The scale is
+ * {@code γ ‖x - μ‖ / ‖code‖}, with the gain {@code γ = C / (λ + (1 - λ) C²)}, where {@code C} is the cosine between the
+ * projected vector and its code. The weight {@code λ} spans the projection gain ({@code λ = 1}, {@code γ = C}), the
+ * stored norm ({@code γ = 1}) and the unbiased gain ({@code λ = 0}, {@code γ = 1 / C}). The code maximizes {@code C}
+ * whatever {@code λ} is, so only the scale depends on it; see {@link #gainWeight} for the value used per bit width.
+ * <p>
  * At query time, the query is projected via W but NOT quantized (asymmetric scoring),
  * yielding higher recall than symmetric approaches.
  * <p>
@@ -73,6 +79,7 @@ public final class AsymmetricHashingQuantizer {
     private final int trainingFactor;
     private final long seed;
     private final AshSphericalScalarQuantizer quantizer;
+    private final float gainWeight;
     private final TaskExecutor executor;
 
     /**
@@ -94,6 +101,24 @@ public final class AsymmetricHashingQuantizer {
      * error is as large as the quantization step, and doubles the dot product reconstruction error.
      */
     static final int MAX_INT8_PROJECTION_BITS = 4;
+
+    /**
+     * The weight {@code λ} of the gain for a bit width. Most embedding datasets recall best near the unbiased gain
+     * ({@code λ = 0}), but at one bit some, low-dimensional ones especially, prefer a gain closer to the stored norm,
+     * which {@code λ = 0.1} hedges towards. From two bits up the choice of gain matters less, and the unbiased gain is
+     * within noise of the best.
+     */
+    static float gainWeight(int bitsPerDim) {
+        return bitsPerDim == 1 ? 0.1f : 0f;
+    }
+
+    /**
+     * The gain {@code C / (λ + (1 - λ) C²)} for the cosine {@code C} between a projected vector and its code, and the
+     * weight {@code λ}.
+     */
+    static double gain(double cosine, double weight) {
+        return cosine / (weight + (1 - weight) * cosine * cosine);
+    }
 
     /**
      * Creates an ASH quantizer with the given configuration.
@@ -138,6 +163,7 @@ public final class AsymmetricHashingQuantizer {
         this.trainingFactor = trainingFactor;
         this.seed = seed;
         this.quantizer = FACTORY.newAshSphericalScalarQuantizer(bitsPerDim);
+        this.gainWeight = gainWeight(bitsPerDim);
         this.executor = executor;
     }
 
@@ -716,8 +742,17 @@ public final class AsymmetricHashingQuantizer {
 
             for (int i = 0; i < size; i++) {
                 float[] code = codes[i];
-                float codeNorm = quantizer.quantizeExact(latent, i * nDims, code, 0, nDims);
-                float scale = codeNorm > 0 ? (float) Math.sqrt(normSqs[i]) / codeNorm : 0;
+                int base = i * nDims;
+                float codeNorm = quantizer.quantizeExact(latent, base, code, 0, nDims);
+                float scale = 0;
+                if (codeNorm > 0) {
+                    float latentNormSq = ESVectorUtil.dotProduct(latent, base, latent, base, nDims);
+                    // a row with no projection has no direction to measure the code against, so it keeps the stored norm
+                    double gain = latentNormSq > 0
+                        ? gain(ESVectorUtil.dotProduct(latent, base, code, 0, nDims) / (Math.sqrt(latentNormSq) * codeNorm), gainWeight)
+                        : 1;
+                    scale = (float) (gain * Math.sqrt(normSqs[i]) / codeNorm);
+                }
                 scales[i] = scale;
                 offsets[i] = computeOffset(vecCentroidDots[i], scale, code, precomputed);
             }

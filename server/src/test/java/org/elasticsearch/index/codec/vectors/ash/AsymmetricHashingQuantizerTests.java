@@ -1495,6 +1495,69 @@ public class AsymmetricHashingQuantizerTests extends ESTestCase {
         }
     }
 
+    /** The gain family runs from the projection gain through the stored norm to the unbiased gain. */
+    public void testGainFamily() {
+        double cosine = randomDoubleBetween(0.1, 1, true);
+        assertThat(AsymmetricHashingQuantizer.gain(cosine, 1), closeTo(cosine, 1e-12));
+        assertThat(AsymmetricHashingQuantizer.gain(cosine, cosine / (1 + cosine)), closeTo(1, 1e-12));
+        assertThat(AsymmetricHashingQuantizer.gain(cosine, 0), closeTo(1 / cosine, 1e-12));
+    }
+
+    /**
+     * The reconstruction's component along the projected vector is the vector's norm under the unbiased gain, from two
+     * bits up, and at one bit lies between that of the stored norm and the unbiased gain.
+     */
+    public void testScaleAppliesTheGainOfTheBitWidth() throws IOException {
+        int dim = randomIntBetween(64, 256);
+        int bitsPerDim = randomFrom(1, 2, 3, 4, 8);
+        int nVectors = 50;
+
+        AsymmetricHashingQuantizer quantizer = new AsymmetricHashingQuantizer(
+            randomFrom(0.5f, 1.0f),
+            Integer.MAX_VALUE,
+            bitsPerDim,
+            AsymmetricHashingQuantizer.Method.RANDOM,
+            0,
+            1,
+            42L,
+            executor()
+        );
+        var w = train(quantizer, new float[][] { new float[dim] }, i -> new float[dim]);
+        int nDims = quantizer.nDims(dim);
+        float[] centroid = VectorTestUtils.randomFloatVector(random(), dim);
+        var precomputed = AsymmetricHashingQuantizer.precomputeCentroid(centroid, w.wT());
+
+        float[][] vectors = new float[nVectors][];
+        try (var encoder = quantizer.newBlockEncoder(w.w(), dim, nVectors, false)) {
+            for (int i = 0; i < nVectors; i++) {
+                vectors[i] = VectorTestUtils.randomFloatVector(random(), dim);
+                encoder.add(vectors[i], centroid);
+            }
+            encoder.encode(precomputed);
+
+            for (int i = 0; i < nVectors; i++) {
+                float[] centered = new float[dim];
+                for (int d = 0; d < dim; d++) {
+                    centered[d] = vectors[i][d] - centroid[d];
+                }
+                float[] latent = ESVectorUtil.matrixVectorMultiply(w.wT(), nDims, dim, centered);
+                float[] code = encoder.code(i);
+                double latentNorm = Math.sqrt(ESVectorUtil.dotProduct(latent, latent));
+                double codeNorm = Math.sqrt(ESVectorUtil.dotProduct(code, code));
+                double codeDotLatent = ESVectorUtil.dotProduct(code, latent);
+                double cosine = codeDotLatent / (latentNorm * codeNorm);
+                // the reconstruction's component along the projected vector, relative to the vector's norm
+                double along = encoder.scale(i) * codeDotLatent / latentNorm / Math.sqrt(ESVectorUtil.dotProduct(centered, centered));
+                if (bitsPerDim == 1) {
+                    assertThat(along, greaterThan(cosine));
+                    assertThat(along, lessThan(1.0));
+                } else {
+                    assertThat(along, closeTo(1, 1e-3));
+                }
+            }
+        }
+    }
+
     public void testInt8BlockEncoderMatchesFloatBlockEncoder() throws IOException {
         int dim = randomIntBetween(128, 512);
         int bitsPerDim = randomIntBetween(1, 4);
