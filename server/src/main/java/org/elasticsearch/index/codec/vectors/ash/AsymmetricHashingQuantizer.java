@@ -80,6 +80,8 @@ public final class AsymmetricHashingQuantizer {
     private final long seed;
     private final AshSphericalScalarQuantizer quantizer;
     private final float gainWeight;
+    // TEMPORARY, benchmarking only: whether the scale uses the norm of the projected vector rather than the original
+    private final boolean projectedGainNorm = "projected".equals(System.getProperty("bench.ash.gain_norm"));
     private final TaskExecutor executor;
 
     /**
@@ -172,7 +174,12 @@ public final class AsymmetricHashingQuantizer {
             this.gainWeight = gainWeight(bitsPerDim);
         } else {
             this.gainWeight = gainWeightOverride.equals("stored") ? Float.NaN : Float.parseFloat(gainWeightOverride);
-            logger.info("ASH gain weight overridden to [{}] for [{}] bits", gainWeightOverride, bitsPerDim);
+            logger.info(
+                "ASH gain weight overridden to [{}] for [{}] bits, norm [{}]",
+                gainWeightOverride,
+                bitsPerDim,
+                projectedGainNorm ? "projected" : "original"
+            );
         }
         this.executor = executor;
     }
@@ -693,6 +700,8 @@ public final class AsymmetricHashingQuantizer {
         private final float[] vecCentroidDots;
         private final float[] scales;
         private final float[] offsets;
+        /** TEMPORARY: per row, the factor that maps the row of {@link #latent} to the projection of the centered vector. */
+        protected final float[] rowScales;
         protected int size;
 
         private BlockEncoder(float[] w, int originalDim, int maxBlockSize) {
@@ -707,6 +716,7 @@ public final class AsymmetricHashingQuantizer {
             this.vecCentroidDots = new float[maxBlockSize];
             this.scales = new float[maxBlockSize];
             this.offsets = new float[maxBlockSize];
+            this.rowScales = new float[maxBlockSize];
         }
 
         /**
@@ -760,7 +770,8 @@ public final class AsymmetricHashingQuantizer {
                 float scale = 0;
                 if (codeNorm > 0 && latentNormSq > 0) {
                     double cosine = ESVectorUtil.dotProduct(latent, base, code, 0, nDims) / (Math.sqrt(latentNormSq) * codeNorm);
-                    scale = (float) (gain(cosine, gainWeight) * Math.sqrt(normSqs[i]) / codeNorm);
+                    double norm = projectedGainNorm ? Math.sqrt(latentNormSq) * rowScales[i] : Math.sqrt(normSqs[i]);
+                    scale = (float) (gain(cosine, gainWeight) * norm / codeNorm);
                 }
                 scales[i] = scale;
                 offsets[i] = computeOffset(vecCentroidDots[i], scale, code, precomputed);
@@ -815,7 +826,9 @@ public final class AsymmetricHashingQuantizer {
             for (int d = 0; d < originalDim; d++) {
                 centered[outOffset + d] = vector[d] - centroid[d];
             }
-            return ESVectorUtil.l2Normalize(centered, outOffset, originalDim);
+            float normSq = ESVectorUtil.l2Normalize(centered, outOffset, originalDim);
+            rowScales[row] = (float) Math.sqrt(normSq);
+            return normSq;
         }
 
         @Override
@@ -906,6 +919,7 @@ public final class AsymmetricHashingQuantizer {
             }
             MemorySegment.copy(rowBytes, 0, centeredQ, ValueLayout.JAVA_BYTE, (long) row * originalDim, originalDim);
 
+            rowScales[row] = max / INT8_MAX;
             return dot;
         }
 
