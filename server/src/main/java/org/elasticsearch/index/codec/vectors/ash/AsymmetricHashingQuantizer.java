@@ -117,6 +117,9 @@ public final class AsymmetricHashingQuantizer {
      * weight {@code λ}.
      */
     static double gain(double cosine, double weight) {
+        if (Double.isNaN(weight)) {
+            return 1;
+        }
         return cosine / (weight + (1 - weight) * cosine * cosine);
     }
 
@@ -163,7 +166,14 @@ public final class AsymmetricHashingQuantizer {
         this.trainingFactor = trainingFactor;
         this.seed = seed;
         this.quantizer = FACTORY.newAshSphericalScalarQuantizer(bitsPerDim);
-        this.gainWeight = gainWeight(bitsPerDim);
+        // TEMPORARY, benchmarking only, not to be merged: overrides the gain weight, "stored" for the stored-norm gain
+        String gainWeightOverride = System.getProperty("bench.ash.gain_weight");
+        if (gainWeightOverride == null) {
+            this.gainWeight = gainWeight(bitsPerDim);
+        } else {
+            this.gainWeight = gainWeightOverride.equals("stored") ? Float.NaN : Float.parseFloat(gainWeightOverride);
+            logger.info("ASH gain weight overridden to [{}] for [{}] bits", gainWeightOverride, bitsPerDim);
+        }
         this.executor = executor;
     }
 
