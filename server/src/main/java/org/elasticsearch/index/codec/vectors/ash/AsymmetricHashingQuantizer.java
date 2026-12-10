@@ -744,14 +744,13 @@ public final class AsymmetricHashingQuantizer {
                 float[] code = codes[i];
                 int base = i * nDims;
                 float codeNorm = quantizer.quantizeExact(latent, base, code, 0, nDims);
+                float latentNormSq = ESVectorUtil.dotProduct(latent, base, latent, base, nDims);
+                // a vector with no projection, one orthogonal to the subspace of W, contributes nothing to the projected
+                // inner product, so it gets no scale
                 float scale = 0;
-                if (codeNorm > 0) {
-                    float latentNormSq = ESVectorUtil.dotProduct(latent, base, latent, base, nDims);
-                    // a row with no projection has no direction to measure the code against, so it keeps the stored norm
-                    double gain = latentNormSq > 0
-                        ? gain(ESVectorUtil.dotProduct(latent, base, code, 0, nDims) / (Math.sqrt(latentNormSq) * codeNorm), gainWeight)
-                        : 1;
-                    scale = (float) (gain * Math.sqrt(normSqs[i]) / codeNorm);
+                if (codeNorm > 0 && latentNormSq > 0) {
+                    double cosine = ESVectorUtil.dotProduct(latent, base, code, 0, nDims) / (Math.sqrt(latentNormSq) * codeNorm);
+                    scale = (float) (gain(cosine, gainWeight) * Math.sqrt(normSqs[i]) / codeNorm);
                 }
                 scales[i] = scale;
                 offsets[i] = computeOffset(vecCentroidDots[i], scale, code, precomputed);

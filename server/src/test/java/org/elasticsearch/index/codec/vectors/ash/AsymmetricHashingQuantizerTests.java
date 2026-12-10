@@ -1528,7 +1528,9 @@ public class AsymmetricHashingQuantizerTests extends ESTestCase {
         var precomputed = AsymmetricHashingQuantizer.precomputeCentroid(centroid, w.wT());
 
         float[][] vectors = new float[nVectors][];
-        try (var encoder = quantizer.newBlockEncoder(w.w(), dim, nVectors, false)) {
+        // the production encoder, which projects with int8 arithmetic up to MAX_INT8_PROJECTION_BITS, so the cosine the gain
+        // is computed from is measured against an approximate projection, while this test measures it against the exact one
+        try (var encoder = quantizer.newBlockEncoder(w.w(), dim, nVectors)) {
             for (int i = 0; i < nVectors; i++) {
                 vectors[i] = VectorTestUtils.randomFloatVector(random(), dim);
                 encoder.add(vectors[i], centroid);
@@ -1547,12 +1549,13 @@ public class AsymmetricHashingQuantizerTests extends ESTestCase {
                 double codeDotLatent = ESVectorUtil.dotProduct(code, latent);
                 double cosine = codeDotLatent / (latentNorm * codeNorm);
                 // the reconstruction's component along the projected vector, relative to the vector's norm
-                double along = encoder.scale(i) * codeDotLatent / latentNorm / Math.sqrt(ESVectorUtil.dotProduct(centered, centered));
+                double centeredNorm = Math.sqrt(ESVectorUtil.dotProduct(centered, centered));
+                double along = encoder.scale(i) * codeDotLatent / latentNorm / centeredNorm;
                 if (bitsPerDim == 1) {
                     assertThat(along, greaterThan(cosine));
                     assertThat(along, lessThan(1.0));
                 } else {
-                    assertThat(along, closeTo(1, 1e-3));
+                    assertThat(along, closeTo(1, bitsPerDim <= AsymmetricHashingQuantizer.MAX_INT8_PROJECTION_BITS ? 5e-3 : 1e-5));
                 }
             }
         }
