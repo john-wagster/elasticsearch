@@ -106,7 +106,7 @@ public class ESNextDiskASHVectorsFormat extends KnnVectorsFormat {
      */
     public ESNextDiskASHVectorsFormat() {
         this(
-            AshConfigResolver.dimsDerived(null, IvfSegmentConfig.AshConfig.DEFAULT_QUERY_BITS_PER_DIM),
+            AshConfigResolver.dimsDerived(null),
             DEFAULT_VECTORS_PER_CLUSTER,
             DEFAULT_CENTROIDS_PER_PARENT_CLUSTER,
             DenseVectorFieldMapper.ElementType.FLOAT,
@@ -233,7 +233,7 @@ public class ESNextDiskASHVectorsFormat extends KnnVectorsFormat {
             var format = supportedFormats.get(f);
             if (format == null) return null;
             return format.fieldsReader(state, dio, odm);
-        }, ashConfigResolver.queryBitsPerDim());
+        });
     }
 
     @Override

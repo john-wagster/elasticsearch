@@ -37,7 +37,6 @@ import org.elasticsearch.index.codec.vectors.diskbbq.CentroidIndexFormat;
 import org.elasticsearch.index.codec.vectors.diskbbq.CentroidIterator;
 import org.elasticsearch.index.codec.vectors.diskbbq.FlatCentroidIndex;
 import org.elasticsearch.index.codec.vectors.diskbbq.IVFVectorsReader;
-import org.elasticsearch.index.codec.vectors.diskbbq.IvfSegmentConfig;
 import org.elasticsearch.index.codec.vectors.diskbbq.PrefetchingCentroidIterator;
 import org.elasticsearch.lucene.store.MemorySegmentAccessInputAccess;
 import org.elasticsearch.search.vectors.ESAcceptDocs;
@@ -66,18 +65,8 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
      */
     private final ConcurrentHashMap<String, CachedSupplier<AshQueryProjection>> queryProjections;
 
-    private final int queryBitsPerDim;
-
     public ESNextDiskASHVectorsReader(SegmentReadState state, GenericFlatVectorReaders.LoadFlatVectorsReader getFormatReader)
         throws IOException {
-        this(state, getFormatReader, IvfSegmentConfig.AshConfig.DEFAULT_QUERY_BITS_PER_DIM);
-    }
-
-    public ESNextDiskASHVectorsReader(
-        SegmentReadState state,
-        GenericFlatVectorReaders.LoadFlatVectorsReader getFormatReader,
-        int queryBitsPerDim
-    ) throws IOException {
         super(
             state,
             getFormatReader,
@@ -92,13 +81,11 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
             ESNextDiskASHVectorsFormat.DYNAMIC_VISIT_RATIO
         );
         this.queryProjections = new ConcurrentHashMap<>();
-        this.queryBitsPerDim = queryBitsPerDim;
     }
 
     private ESNextDiskASHVectorsReader(ESNextDiskASHVectorsReader other, GenericFlatVectorReaders genericReaders) {
         super(other, genericReaders);
         this.queryProjections = other.queryProjections;
-        this.queryBitsPerDim = other.queryBitsPerDim;
     }
 
     @Override
@@ -378,7 +365,6 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
                 unwrappedInput,
                 needsScoring,
                 entry.ashBitsPerDim(),
-                queryBitsPerDim,
                 centroidReader,
                 values,
                 startDoc,
@@ -393,7 +379,6 @@ public class ESNextDiskASHVectorsReader extends IVFVectorsReader<ESNextDiskASHVe
             unwrappedInput,
             needsScoring,
             entry.ashBitsPerDim(),
-            queryBitsPerDim,
             centroidReader,
             transformCache
         );
